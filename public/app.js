@@ -93,22 +93,23 @@ function pillPlace(anim) {
   pill.style.cssText += `;opacity:1;width:${t.offsetWidth}px;height:${t.offsetHeight}px;transform:translate(${t.offsetLeft}px,${t.offsetTop}px)`;
 }
 if (window.ResizeObserver) new ResizeObserver(() => pillPlace(false)).observe(nav);
+const subPg = h => h.startsWith('act-') || h.startsWith('pg-') || h === 'face';   // หน้าย่อยที่ให้เมนู "กิจกรรม" ค้างไว้
 function setNav() {
-  const h = location.hash.slice(1) || 'home', r = h.startsWith('act-') || h === 'face' ? 'activities' : h;
+  const h = location.hash.slice(1) || 'home', r = subPg(h) ? 'activities' : h;
   nav.querySelectorAll('.nav-item[data-r]').forEach(b => b.classList.toggle('on', b.dataset.r === r));
   pillPlace(true);
 }
 let prevH = '';
 function route() {
   const h = location.hash.slice(1) || 'home';
-  const cls = h.startsWith('act-') || h === 'face' ? 'view-fwd' : prevH.startsWith('act-') || prevH === 'face' ? 'view-back' : 'view-up';
+  const cls = subPg(h) ? 'view-fwd' : subPg(prevH) ? 'view-back' : 'view-up';
   prevH = h; setNav(); draw();
   main.classList.remove('view-up', 'view-fwd', 'view-back'); void main.offsetWidth; main.classList.add(cls);
 }
 function draw() {
   const h = location.hash.slice(1) || 'home'; scrollTo(0, 0);
   if (!S.user) return landing();
-  return h === 'manage' ? manage() : h === 'settings' ? settings() : h === 'activities' ? activities() : h === 'face' ? faceView() : h.startsWith('act-') ? act(h.slice(4)) : home();
+  return h === 'manage' ? manage() : h === 'settings' ? settings() : h === 'activities' ? activities() : h === 'face' ? faceView() : h.startsWith('act-') ? act(h.slice(4)) : h.startsWith('pg-') ? photographer(h.slice(3)) : home();
 }
 addEventListener('hashchange', route);
 
@@ -217,13 +218,15 @@ function album() {
   const dk = [...new Set(vis.map(pday).filter(Boolean))].sort();
   const tabs = rng(a) && dk.length > 1 ? `<nav class="dtabs" aria-label="เลือกวัน"><a href="#act-${a.id}" class="${day ? '' : 'on'}">ทุกวัน<small>${vis.length}</small></a>${dk.map(k => `<a href="#act-${a.id}~${k}" class="${day === k ? 'on' : ''}">${k >= a.date && k <= a.dateEnd ? 'วันที่ ' + dayNo(a, k) + ' · ' : ''}${WDS[dow(k)]} ${sday(k)}<small>${vis.filter(p => pday(p) === k).length}</small></a>`).join('')}</nav>` : '';
   const hid = all.filter(p => p.hidden).length, days = all.map(pday).filter(Boolean).sort(), lo = days[0] || '', hi = days[days.length - 1] || '';
-  const add = S.admin ? `<span class="row"><button class="btn line" data-a="aedit">${S.edit ? 'เสร็จสิ้น' : 'แก้ไข'}</button><button class="btn" data-a="add" data-id="${a.id}">＋ เพิ่มภาพในกิจกรรมนี้</button></span>` : '';
+  const add = S.admin ? `<span class="row"><button class="btn line" data-a="aedit">${S.edit ? 'เสร็จสิ้น' : 'แก้ไข'}</button><button class="btn" data-a="add" data-id="${a.id}">＋ เพิ่มภาพในกิจกรรมนี้</button><button class="btn line danger" data-a="adel" data-id="${a.id}">ลบอัลบั้ม</button></span>` : '';
   const ebar = S.edit ? `<div class="ebar"><div class="row"><label>จากวันที่<input type="date" id="df" value="${S.df}"></label><label>ถึงวันที่<input type="date" id="dt" value="${S.dt}"></label></div>`
     + `<p class="mut">${lo ? `เลือกช่วงวันที่ได้อิสระ รวมถึงวันที่ย้อนหลัง (ภาพในอัลบั้มนี้ถ่ายระหว่าง ${fmt(lo)} ถึง ${fmt(hi)}) หรือแตะที่ภาพเพื่อเลือกทีละภาพ` : 'แตะที่ภาพเพื่อเลือก'}</p>`
     + `<div class="row"><button class="btn line" data-a="aall">เลือกทั้งหมด</button><button class="btn line" data-a="anone">ล้างที่เลือก</button><span class="mut" id="ecnt"></span></div>`
     + `<div class="row"><button class="btn hide" id="ehide" data-a="ahide"></button><button class="btn line hide" id="eshow" data-a="ashow"></button></div></div>` : '';
+  const pgs = a.photographers || [];
+  const pgHtml = pgs.length || S.admin ? `<div class="pgs"><span class="mut">ถ่ายภาพโดย</span>${pgs.length ? pgs.map(x => `<a class="pg" href="#pg-${encodeURIComponent(x.email)}" title="ดูอัลบั้มทั้งหมดของ ${esc(x.name || x.email)}">${uAv(x)}${esc(x.name || x.email)}</a>`).join('') : '<span class="mut">ยังไม่ระบุช่างภาพ</span>'}${S.admin ? `<button class="btn line sm" data-a="pgm" data-id="${a.id}">เลือกช่างภาพ</button>` : ''}</div>` : '';
   const body = !S.edit ? photos(list) : list.length ? '<div class="grid">' + list.map(p => `<div class="card pk${p.hidden ? ' hid' : ''}${S.pick.has(p.id) ? ' on' : ''}" data-a="asel" data-pid="${p.id}" title="${esc(pday(p))}">${lazy(p.id)}<span class="ck" aria-hidden="true"></span></div>`).join('') + '</div>' : '<p class="mut c">ไม่พบภาพ</p>';
-  main.innerHTML = bar(add) + hero(esc(a.name), [day ? `${a.date && day >= a.date && day <= (a.dateEnd || a.date) ? 'วันที่ ' + dayNo(a, day) + ' · ' : ''}${WDS[dow(day)]} ${sday(day)} ${pd(day).y}` : fmtR(a), list.length + ' ภาพ' + (S.edit && hid ? ` (ซ่อน ${hid})` : '')].filter(Boolean).join(' · '), 1) + tabs + ebar + body;
+  main.innerHTML = bar(add) + hero(esc(a.name), [day ? `${a.date && day >= a.date && day <= (a.dateEnd || a.date) ? 'วันที่ ' + dayNo(a, day) + ' · ' : ''}${WDS[dow(day)]} ${sday(day)} ${pd(day).y}` : fmtR(a), list.length + ' ภาพ' + (S.edit && hid ? ` (ซ่อน ${hid})` : '')].filter(Boolean).join(' · '), 1) + pgHtml + tabs + ebar + body;
   watch(); editStat();
 }
 function editStat() {
@@ -260,6 +263,51 @@ main.addEventListener('change', e => {
   S.pick = new Set(S.df || S.dt ? S.alb.all.filter(p => { const d = pday(p); return d && (!S.df || d >= S.df) && (!S.dt || d <= S.dt); }).map(p => p.id) : []);
   syncPick();
 });
+
+// ---------- ช่างภาพ: หน้ารวมอัลบั้มของช่างภาพคนหนึ่ง + หน้าต่างเลือกช่างภาพของกิจกรรม ----------
+function photographer(raw) {
+  let email = raw; try { email = decodeURIComponent(raw); } catch {}
+  const L = S.acts.filter(a => (a.photographers || []).some(x => x.email === email)).sort(byNew);
+  const p = L.flatMap(a => a.photographers).find(x => x.email === email) || { email, name: email.split('@')[0] };
+  const n = L.reduce((t, a) => t + (a.count || 0), 0);
+  main.innerHTML = bar() + `<section class="hero s pgh">${uAv(p)}<div><h2>${esc(p.name || p.email)}</h2><p>ช่างภาพ · ${L.length} อัลบั้ม · ${n} ภาพ</p></div></section>`
+    + (L.length ? monthGroups(L) : '<p class="mut c">ยังไม่มีอัลบั้มของช่างภาพคนนี้</p>');
+  watch();
+}
+function closePG() { const m = $('#pgm'); if (m) m.remove(); S.pgm = null; }
+function renderPG() {
+  const v = S.pgm, l = $('#pgl'); if (!v || !l) return;
+  const L = v.list.filter(u => uMatch(u, v.q));
+  l.innerHTML = L.map(u => { const on = v.sel.has(u.email); return uRow(u, `<button type="button" class="btn sm${on ? '' : ' line'}" data-a="pgt" data-id="${esc(u.email)}" aria-pressed="${on}">${on ? '✓ เลือกแล้ว' : 'เลือก'}</button>`); }).join('') || '<p class="mut">ไม่พบรายชื่อ</p>';
+  $('#pgc').textContent = `เลือกแล้ว ${v.sel.size} คน`;
+}
+async function openPG(id) {
+  const a = S.acts.find(x => x.id === id); if (!a) return; closePG();
+  const m = document.createElement('div'); m.id = 'pgm'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-label', 'เลือกช่างภาพ');
+  m.innerHTML = `<div class="pgm-b"><h3>เลือกช่างภาพ</h3><p class="mut">${esc(a.name)} · ช่างภาพทุกคนเป็นแอดมินของระบบ</p><div class="row"><input id="pgq" type="search" placeholder="ค้นหาชื่อหรืออีเมล" aria-label="ค้นหาช่างภาพ"></div><div class="ul scroll" id="pgl"><p class="mut">กำลังโหลดรายชื่อ...</p></div><div class="foot"><span class="mut" id="pgc"></span><span class="row"><button type="button" class="btn line" data-a="pgx">ยกเลิก</button><button type="button" class="btn" data-a="pgs">บันทึก</button></span></div></div>`;
+  m.addEventListener('click', e => { if (e.target === m) closePG(); });
+  document.body.appendChild(m);
+  S.pgm = { id, sel: new Set((a.photographers || []).map(x => x.email)), list: [], q: '' };
+  $('#pgq').oninput = e => { S.pgm.q = e.target.value; renderPG(); };
+  try {
+    const pool = (await call('listPhotographers')()).data.list;
+    if (!S.pgm || S.pgm.id !== id) return;
+    const seen = new Set(pool.map(u => u.email));
+    S.pgm.list = [...pool, ...(a.photographers || []).filter(x => !seen.has(x.email))];
+    renderPG();
+  } catch (er) { closePG(); toast(er.message); }
+}
+async function savePG(b) {
+  const v = S.pgm; if (!v) return; b.disabled = true;
+  try {
+    const r = (await call('setPhotographers')({ id: v.id, emails: [...v.sel] })).data;
+    const a = S.acts.find(x => x.id === v.id); if (a) a.photographers = r.photographers;
+    if (S.alb && S.alb.a.id === v.id) S.alb.a.photographers = r.photographers;
+    closePG(); toast('บันทึกช่างภาพแล้ว');
+    if (location.hash.startsWith('#act-') && S.alb) album(); else if (location.hash === '#manage' && S.step === 2 && S.sel === v.id) s2();
+  } catch (er) { b.disabled = false; toast(er.message); }
+}
+addEventListener('keydown', e => { if (e.key === 'Escape') closePG(); });
 
 // ---------- ดูภาพเต็ม ----------
 async function lb(i) {
@@ -345,8 +393,9 @@ function th() {
   $('#sm').textContent = n ? `เลือกแล้ว ${n} รูป · ${kb(S.files.reduce((s, x) => s + x.f.size, 0))}` : '';
 }
 function s2() {
-  const a = S.acts.find(x => x.id === S.sel);
+  const a = S.acts.find(x => x.id === S.sel), pn = (a.photographers || []).map(x => x.name || x.email).join(', ') || 'ยังไม่ระบุ';
   $('#p').innerHTML = `<p style="margin:0">กิจกรรม: <b>${esc(a.name)}</b> <a href="#" data-a="to1">เปลี่ยน</a></p>
+<p class="mut" style="margin:8px 0 0;font-size:14px">ช่างภาพ: <b>${esc(pn)}</b> · คุณจะถูกเพิ่มเป็นช่างภาพอัตโนมัติเมื่ออัปโหลด <button type="button" class="btn line sm" data-a="pgm" data-id="${a.id}">เลือกช่างภาพ</button></p>
 <label class="drop" id="dz"><input type="file" id="fi" accept="image/*" multiple hidden><b>ลากรูปมาวางที่นี่</b><span>หรือกดเพื่อเลือกไฟล์ (ไม่เกิน 30 MB ต่อรูป)</span></label>
 <p class="mut" id="sm" style="margin:10px 0 0"></p><div class="th" id="th"></div>
 <div class="foot"><button class="btn line" data-a="to1">← ย้อนกลับ</button><button class="btn" id="nx" data-a="to3">เลือกรูปก่อน</button></div>`;
@@ -472,6 +521,20 @@ document.addEventListener('click', async e => {
     try { await setDoc(doc(db, 'staff', m), { by: S.user.email, at: serverTimestamp() }); S.sd.staff.set(m, 0); toast('ตั้งเป็นเจ้าหน้าที่แล้ว'); settingsView(); } catch (er) { b.disabled = false; toast(er.message); }
   }
   else if (k === 'rmstaff') { if (!confirm('ลบสิทธิ์เจ้าหน้าที่ ' + id + ' ?')) return; try { await deleteDoc(doc(db, 'staff', id)); S.sd.staff.delete(id); toast('ลบแล้ว'); settingsView(); } catch (er) { toast(er.message); } }
+  else if (k === 'pgm') openPG(id);
+  else if (k === 'pgt') { const v = S.pgm; if (!v) return; v.sel.has(id) ? v.sel.delete(id) : v.sel.add(id); renderPG(); }
+  else if (k === 'pgx') closePG();
+  else if (k === 'pgs') savePG(b);
+  else if (k === 'adel') {
+    const a = S.acts.find(x => x.id === id); if (!a) return;
+    if (!confirm(`ลบอัลบั้ม "${a.name}" ?\n\nภาพทั้งหมด ${a.count || 0} ภาพจะหายจากเว็บ และโฟลเดอร์ใน Google Drive จะถูกย้ายไปถังขยะ\nการลบนี้ย้อนกลับในเว็บไม่ได้`)) return;
+    b.disabled = true;
+    try {
+      const r = (await call('deleteActivity')({ id })).data;
+      S.photos = null; S.alb = null; if (S.sel === id) { S.sel = null; S.step = 1; S.files = []; }
+      await loadActs(); toast(`ลบอัลบั้มแล้ว (${r.photos} ภาพ)`); go('activities');
+    } catch (er) { b.disabled = false; toast(er.message); }
+  }
   else if (k === 'to1') { e.preventDefault(); S.step = 1; manage(); }
   else if (k === 'to2') { S.step = 2; manage(); }
   else if (k === 'to3') { S.step = 3; manage(); run(); }

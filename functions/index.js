@@ -221,6 +221,25 @@ exports.setPhotographers = onCall({ region: REGION }, wrap(async (req) => {
   return { photographers };
 }));
 
+// แอดมิน/ช่างภาพ: ลบอัลบั้ม = ย้ายโฟลเดอร์ใน Drive ไปถังขยะ + ลบกิจกรรมและภาพของมันออกจาก Firestore
+// ย้ายโฟลเดอร์ก่อน ถ้าไม่สำเร็จ (เช่นไม่มีสิทธิ์ Content manager) จะไม่ลบอะไรเลย เพื่อกันการซิงก์ดึงอัลบั้มกลับมา
+exports.deleteActivity = onCall({ region: REGION, timeoutSeconds: 300 }, wrap(async (req) => {
+  if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
+  const id = String(req.data?.id || '');
+  if (!id) throw new HttpsError('invalid-argument', 'ข้อมูลไม่ถูกต้อง');
+  const ref = db.doc(`activities/${id}`);
+  if (!(await ref.get()).exists) throw new HttpsError('not-found', 'ไม่พบอัลบั้ม (อาจถูกลบไปแล้ว)');
+  try { await drive().files.update({ fileId: id, requestBody: { trashed: true }, fields: 'id', supportsAllDrives: true }); }
+  catch (e) {
+    if (e.code !== 404 && e.status !== 404)   // 404 = โฟลเดอร์ไม่อยู่ใน Drive แล้ว ลบฝั่งเว็บต่อได้
+      throw new HttpsError('failed-precondition', 'ย้ายโฟลเดอร์ใน Drive ไปถังขยะไม่ได้ (service account ต้องเป็น Content manager): ' + (e.errors?.[0]?.message || e.message));
+  }
+  const ps = (await db.collection('photos').where('activityId', '==', id).select().get()).docs;
+  for (let i = 0; i < ps.length; i += 400) { const batch = db.batch(); ps.slice(i, i + 400).forEach(x => batch.delete(x.ref)); await batch.commit(); }
+  await ref.delete();
+  return { id, photos: ps.length };
+}));
+
 // รับไฟล์ภาพทีละไฟล์ (สูงสุด ~32 MB ต่อไฟล์ ตามข้อจำกัดของ Cloud Functions)
 exports.upload = onRequest({ region: REGION, cors: true, memory: '1GiB', timeoutSeconds: 300, maxInstances: 5 }, async (req, res) => {
   try {

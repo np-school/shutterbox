@@ -1,4 +1,4 @@
-const C = 'shutterbox-v15', SHELL = ['/', '/index.html', '/app.js', '/style.css', '/manifest.json', '/icon-192.png'];
+const C = 'shutterbox-v16', SHELL = ['/', '/index.html', '/app.js', '/style.css', '/manifest.json', '/icon-192.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(SHELL))));
 self.addEventListener('message', e => { if (e.data === 'skip') self.skipWaiting(); });   // ผู้ใช้กด "อัปเดต"
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== C).map(x => caches.delete(x)))).then(() => self.clients.claim())));

@@ -1,7 +1,7 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{db}/documents {
-    // แก้โดเมนและอีเมลแอดมินให้ตรงกับโรงเรียน
+    // แก้โดเมนและอีเมลแอดมินให้ตรงกับโรงเรียน (ต้องตรงกับ ADMINS ใน public/app.js และ ADMIN_EMAILS ใน functions/.env)
     function member() {
       return request.auth != null && request.auth.token.email_verified
         && request.auth.token.email.matches('.*@nongki\\.ac\\.th$');
@@ -9,12 +9,29 @@ service cloud.firestore {
     function admin() {
       return member() && request.auth.token.email in ['nattapol@nongki.ac.th'];
     }
-    // เจ้าหน้าที่ (เอกสาร staff/{อีเมล}) ซ่อน/แสดงภาพได้ แก้ได้เฉพาะฟิลด์ hidden
-    function staff() {
-      return member() && exists(/databases/$(db)/documents/staff/$(request.auth.token.email))
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hidden']);
+    // เจ้าหน้าที่ = มีเอกสาร staff/{อีเมล}
+    function isStaff() {
+      return member() && exists(/databases/$(db)/documents/staff/$(request.auth.token.email));
     }
+    // เจ้าหน้าที่ซ่อน/แสดงภาพได้ แก้ได้เฉพาะฟิลด์ hidden
+    function staff() {
+      return isStaff() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hidden']);
+    }
+
     match /activities/{id} { allow read: if member(); allow write: if false; }
     match /photos/{id} { allow read: if member(); allow update: if admin() || staff(); allow create, delete: if false; }
+
+    // ผู้ใช้ที่เคยล็อกอิน: เขียนได้เฉพาะเอกสารของตัวเอง (อีเมลต้องตรงกับบัญชีจริง) อ่านได้เฉพาะแอดมิน/เจ้าหน้าที่
+    match /users/{uid} {
+      allow read: if admin() || isStaff();
+      allow create, update: if member() && request.auth.uid == uid && request.resource.data.email == request.auth.token.email;
+      allow delete: if false;
+    }
+
+    // รายชื่อเจ้าหน้าที่: ทุกคนอ่านเอกสารของตัวเองได้ (ใช้เช็กสิทธิ์ตอนล็อกอิน) แอดมิน/เจ้าหน้าที่อ่านทั้งหมดได้ แก้ไขได้เฉพาะแอดมินหลัก
+    match /staff/{mail} {
+      allow read: if member() && (request.auth.token.email == mail || admin() || isStaff());
+      allow write: if admin();
+    }
   }
 }
