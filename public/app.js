@@ -36,6 +36,8 @@ const fmtR = a => {
 };
 const S = { cal: { y: new Date().getFullYear(), m: new Date().getMonth(), sel: '', end: '', open: false }, user: null, admin: false, acts: [], photos: null, list: [], li: 0, lk: 0, models: false, step: 1, sel: null, files: [], q: '', nw: false, run: false, ix: false };
 const cache = new Map();
+S.prof = new Map();   // โปรไฟล์ที่ตั้งเอง profiles/{อีเมล} = { name, photo } ใช้แทนชื่อ/รูปจาก Google ทุกที่ที่แสดงช่างภาพ
+const pf = x => { const p = S.prof.get(x.email); return p && (p.name || p.photo) ? { ...x, name: p.name || x.name, photo: p.photo || x.photo } : x; };
 const shown = p => !p.hidden;                                   // ภาพที่เจ้าหน้าที่ซ่อนไว้ ผู้ใช้ทั่วไปจะไม่เห็น
 const pday = p => p.day === 'all' ? '' : p.day || (p.createdTime ? new Date(p.createdTime).toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' }) : '');   // p.day = วันที่ระบุเองตอนอัปโหลด ('all' = รวมทั้งหมด ไม่แยกวัน)
 
@@ -79,7 +81,10 @@ function landing() {
   main.innerHTML = hero('ภาพแห่งความทรงจำ<br>ของชาวหนองกี่พิทยาคม', 'เข้าสู่ระบบด้วยบัญชีโรงเรียนเพื่อดูและดาวน์โหลดภาพกิจกรรม') + '<div><button class="btn" id="l">เข้าสู่ระบบด้วย Google</button></div>';
   $('#l').onclick = login;
 }
-const loadActs = async () => { S.acts = (await getDocs(collection(db, 'activities'))).docs.map(d => ({ id: d.id, ...d.data() })); };
+const loadActs = async () => {
+  const [a, p] = await Promise.all([getDocs(collection(db, 'activities')), getDocs(collection(db, 'profiles')).catch(() => null)]);   // profiles อ่านไม่ได้ (ยังไม่ deploy rules) ก็ข้ามไป ไม่ให้แอปล้ม
+  S.acts = a.docs.map(d => ({ id: d.id, ...d.data() })); if (p) S.prof = new Map(p.docs.map(d => [d.id, d.data()]));
+};
 const loadPhotos = async () => { if (!S.photos) S.photos = (await getDocs(collection(db, 'photos'))).docs.map(d => ({ id: d.id, ...d.data() })); return S.photos; };
 
 // ---------- เปลี่ยนหน้า (View Transitions ถ้าเบราว์เซอร์รองรับ) ----------
@@ -223,7 +228,7 @@ function album() {
     + `<p class="mut">${lo ? `เลือกช่วงวันที่ได้อิสระ รวมถึงวันที่ย้อนหลัง (ภาพในอัลบั้มนี้ถ่ายระหว่าง ${fmt(lo)} ถึง ${fmt(hi)}) หรือแตะที่ภาพเพื่อเลือกทีละภาพ` : 'แตะที่ภาพเพื่อเลือก'}</p>`
     + `<div class="row"><button class="btn line" data-a="aall">เลือกทั้งหมด</button><button class="btn line" data-a="anone">ล้างที่เลือก</button><span class="mut" id="ecnt"></span></div>`
     + `<div class="row"><button class="btn hide" id="ehide" data-a="ahide"></button><button class="btn line hide" id="eshow" data-a="ashow"></button></div></div>` : '';
-  const pgs = a.photographers || [];
+  const pgs = (a.photographers || []).map(pf);
   const pgHtml = pgs.length || S.admin ? `<div class="pgs"><span class="mut">ถ่ายภาพโดย</span>${pgs.length ? pgs.map(x => `<a class="pg" href="#pg-${encodeURIComponent(x.email)}" title="ดูอัลบั้มทั้งหมดของ ${esc(x.name || x.email)}">${uAv(x)}${esc(x.name || x.email)}</a>`).join('') : '<span class="mut">ยังไม่ระบุช่างภาพ</span>'}${S.admin ? `<button class="btn line sm" data-a="pgm" data-id="${a.id}">เลือกช่างภาพ</button>` : ''}</div>` : '';
   const body = !S.edit ? photos(list) : list.length ? '<div class="grid">' + list.map(p => `<div class="card pk${p.hidden ? ' hid' : ''}${S.pick.has(p.id) ? ' on' : ''}" data-a="asel" data-pid="${p.id}" title="${esc(pday(p))}">${lazy(p.id)}<span class="ck" aria-hidden="true"></span></div>`).join('') + '</div>' : '<p class="mut c">ไม่พบภาพ</p>';
   main.innerHTML = bar(add) + hero(esc(a.name), [day ? `${a.date && day >= a.date && day <= (a.dateEnd || a.date) ? 'วันที่ ' + dayNo(a, day) + ' · ' : ''}${WDS[dow(day)]} ${sday(day)} ${pd(day).y}` : fmtR(a), list.length + ' ภาพ' + (S.edit && hid ? ` (ซ่อน ${hid})` : '')].filter(Boolean).join(' · '), 1) + pgHtml + tabs + ebar + body;
@@ -268,7 +273,7 @@ main.addEventListener('change', e => {
 // รายชื่อช่างภาพทั้งหมด (รวมจากช่างภาพที่ระบุไว้ในแต่ละกิจกรรม) เป็นการ์ดใหญ่ รูปโปรไฟล์ + ชื่อ
 function photographers() {
   const m = new Map();
-  S.acts.forEach(a => (a.photographers || []).forEach(x => {
+  S.acts.forEach(a => (a.photographers || []).map(pf).forEach(x => {
     if (!x.email) return;
     const r = m.get(x.email) || { ...x, albums: 0, photos: 0 };
     if (!r.photo && x.photo) r.photo = x.photo;
@@ -281,7 +286,7 @@ function photographers() {
 function photographer(raw) {
   let email = raw; try { email = decodeURIComponent(raw); } catch {}
   const L = S.acts.filter(a => (a.photographers || []).some(x => x.email === email)).sort(byNew);
-  const p = L.flatMap(a => a.photographers).find(x => x.email === email) || { email, name: email.split('@')[0] };
+  const p = pf(L.flatMap(a => a.photographers).find(x => x.email === email) || { email, name: email.split('@')[0] });
   const n = L.reduce((t, a) => t + (a.count || 0), 0);
   main.innerHTML = `<div class="bar"><a class="btn line" href="#photographers">← ช่างภาพทั้งหมด</a></div><section class="hero s pgh">${uAv(p)}<div><h2>${esc(p.name || p.email)}</h2><p>ช่างภาพ · ${L.length} อัลบั้ม · ${n} ภาพ</p></div></section>`
     + (L.length ? monthGroups(L) : '<p class="mut c">ยังไม่มีอัลบั้มของช่างภาพคนนี้</p>');
@@ -306,7 +311,7 @@ async function openPG(id) {
     const pool = (await call('listPhotographers')()).data.list;
     if (!S.pgm || S.pgm.id !== id) return;
     const seen = new Set(pool.map(u => u.email));
-    S.pgm.list = [...pool, ...(a.photographers || []).filter(x => !seen.has(x.email))];
+    S.pgm.list = [...pool, ...(a.photographers || []).filter(x => !seen.has(x.email))].map(pf);
     renderPG();
   } catch (er) { closePG(); toast(er.message); }
 }
@@ -417,7 +422,7 @@ function dayPickHtml(a) {
   return `<div class=\"dsel\" id=\"dsel\"><b>วันของภาพที่จะอัปโหลด</b><div class=\"dtabs\" role=\"group\" aria-label=\"เลือกวันของภาพ\">${chip('', 'ตามวันที่อัปโหลด')}${D.map(k => chip(k, `วันที่ ${dayNo(a, k)} · ${WDS[dow(k)]} ${sday(k)}`, n(k))).join('')}${chip('all', 'รวมทั้งหมด')}</div><p class=\"mut\">${hint}</p></div>`;
 }
 function s2() {
-  const a = S.acts.find(x => x.id === S.sel), pn = (a.photographers || []).map(x => x.name || x.email).join(', ') || 'ยังไม่ระบุ';
+  const a = S.acts.find(x => x.id === S.sel), pn = (a.photographers || []).map(pf).map(x => x.name || x.email).join(', ') || 'ยังไม่ระบุ';
   $('#p').innerHTML = `<p style="margin:0">กิจกรรม: <b>${esc(a.name)}</b> <a href="#" data-a="to1">เปลี่ยน</a></p>
 <p class="mut" style="margin:8px 0 0;font-size:14px">ช่างภาพ: <b>${esc(pn)}</b> · คุณจะถูกเพิ่มเป็นช่างภาพอัตโนมัติเมื่ออัปโหลด <button type="button" class="btn line sm" data-a="pgm" data-id="${a.id}">เลือกช่างภาพ</button></p>
 ${dayPickHtml(a)}<label class="drop" id="dz"><input type="file" id="fi" accept="image/*" multiple hidden><b>ลากรูปมาวางที่นี่</b><span>หรือกดเพื่อเลือกไฟล์ (ไม่เกิน 30 MB ต่อรูป)</span></label>
@@ -477,7 +482,39 @@ function calHtml() {   // ปฏิทินคลิกเลือกวัน
 const uAv = u => u.photo ? `<img src="${esc(u.photo)}" alt="" referrerpolicy="no-referrer">` : `<i>${esc((u.name || u.email || '?')[0])}</i>`;
 const uWhen = u => u.lastSeen ? u.lastSeen.toDate().toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) : '';
 const uMatch = (u, q) => { q = q.trim().toLowerCase(); return !q || (u.name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q); };
-const uRow = (u, extra) => `<div class="ur">${uAv(u)}<span class="ut"><b>${esc(u.name || u.email)}</b><small class="mut">${esc(u.email)}${uWhen(u) ? ' · เข้าล่าสุด ' + uWhen(u) : ''}</small></span>${extra || ''}</div>`;
+const uRow = (u0, extra, u = pf(u0)) => `<div class="ur">${uAv(u)}<span class="ut"><b>${esc(u.name || u.email)}</b><small class="mut">${esc(u.email)}${uWhen(u) ? ' · เข้าล่าสุด ' + uWhen(u) : ''}</small></span>${extra || ''}</div>`;
+// ---------- โปรไฟล์ของฉัน (ชื่อที่แสดง + รูป) ----------
+const loadImg = f => new Promise((ok, no) => { const u = URL.createObjectURL(f), i = new Image(); i.onload = () => { URL.revokeObjectURL(u); ok(i); }; i.onerror = () => { URL.revokeObjectURL(u); no(new Error('อ่านไฟล์รูปไม่ได้')); }; i.src = u; });
+async function squarePhoto(f) {   // ตัดกลางเป็นสี่เหลี่ยมจัตุรัส 256px แล้วบีบเป็น JPEG ให้เล็กพอเก็บใน Firestore
+  const i = await loadImg(f), s = Math.min(i.naturalWidth, i.naturalHeight), c = document.createElement('canvas'); c.width = c.height = 256;
+  c.getContext('2d').drawImage(i, (i.naturalWidth - s) / 2, (i.naturalHeight - s) / 2, s, s, 0, 0, 256, 256);
+  for (let q = .86; q >= .5; q -= .12) { const d = c.toDataURL('image/jpeg', q); if (d.length < 45000) return d; }
+  return c.toDataURL('image/jpeg', .4);
+}
+function meHtml() {
+  const m = S.me, u = S.user, gn = u.displayName || u.email.split('@')[0], shown = { email: u.email, name: m.name || gn, photo: m.photo || u.photoURL || '' };
+  return `<section class="panel me" id="me"><b>โปรไฟล์ของฉัน</b><p class="mut" style="margin:4px 0 0">ชื่อและรูปนี้จะแสดงในการ์ดช่างภาพ หน้าอัลบั้ม และรายชื่อต่าง ๆ ของระบบ</p>`
+    + `<div class="me-b"><span class="me-av">${uAv(shown)}</span><div class="me-f"><label>ชื่อที่แสดง<input id="mename" maxlength="60" placeholder="${esc(gn)}" value="${esc(m.name)}"></label>`
+    + `<div class="row"><button type="button" class="btn line sm" data-a="mepick">เปลี่ยนรูป</button><button type="button" class="btn line sm${m.photo ? '' : ' hide'}" data-a="merm">ใช้รูปจาก Google</button><button type="button" class="btn sm" data-a="mesave">บันทึก</button></div>`
+    + `<small class="mut">เว้นชื่อว่างไว้ = ใช้ชื่อจากบัญชี Google</small></div><input type="file" id="mefile" accept="image/*" hidden></div></section>`;
+}
+function meBind() {
+  const n = $('#mename'), f = $('#mefile'); if (!n || !f) return;
+  n.oninput = e => { S.me.name = e.target.value; };
+  f.onchange = async e => {
+    const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+    if (!file.type.startsWith('image/')) return toast('เลือกไฟล์รูปภาพ');
+    try { S.me.photo = await squarePhoto(file); const o = $('#me'); o.outerHTML = meHtml(); meBind(); }
+    catch (er) { toast(er.message); }
+  };
+}
+async function saveMe(b) {
+  const name = S.me.name.trim().slice(0, 60), photo = S.me.photo || ''; b.disabled = true;
+  try {
+    await setDoc(doc(db, 'profiles', S.user.email), { name, photo, at: serverTimestamp() });
+    S.prof.set(S.user.email, { name, photo }); S.me.name = name; toast('บันทึกโปรไฟล์แล้ว'); if (location.hash === '#settings' && S.sd) settingsView();
+  } catch (er) { b.disabled = false; toast(er.code === 'permission-denied' ? 'บันทึกไม่ได้: ต้อง deploy firestore rules เวอร์ชันใหม่ก่อน' : er.message); }
+}
 async function settings() {
   if (!S.admin) { main.innerHTML = hero('สำหรับเจ้าหน้าที่เท่านั้น', 'บัญชีนี้ไม่มีสิทธิ์เข้าหน้านี้', 1); return; }
   main.innerHTML = hero('ตั้งค่า', 'ผู้ใช้งาน เจ้าหน้าที่ และบัญชี', 1) + '<div class="sk" style="aspect-ratio:3/1"></div>';
@@ -485,6 +522,7 @@ async function settings() {
   if (location.hash !== '#settings') return;
   const staff = new Map(); st.docs.forEach(d => staff.set(d.id, 0)); ADMINS.forEach(e => staff.set(e, 1));
   S.sd = { staff, U: us.docs.map(d => d.data()).filter(u => u.email).sort((a, b) => (b.lastSeen?.seconds || 0) - (a.lastSeen?.seconds || 0)) };
+  const pr = S.prof.get(S.user.email) || {}; S.me = { name: pr.name || '', photo: pr.photo || '' };
   S.stab = 'users'; S.us = S.ps = ''; settingsView();
 }
 const userList = () => { const { U, staff } = S.sd, L = U.filter(u => uMatch(u, S.us)); return L.map(u => uRow(u, staff.has(u.email) ? '<small class="tag">เจ้าหน้าที่</small>' : '')).join('') || '<p class="mut">ไม่พบผู้ใช้งาน</p>'; };
@@ -496,9 +534,10 @@ function settingsView() {
     ? `<section class="panel"><b>ผู้ใช้งานทั้งหมด</b><div class="row" style="margin-top:12px"><input id="usq" type="search" placeholder="ค้นหาชื่อหรืออีเมล" aria-label="ค้นหาผู้ใช้งาน" value="${esc(S.us)}"></div><div class="ul scroll" id="ul">${userList()}</div></section>`
     : `<section class="panel"><b>เจ้าหน้าที่ปัจจุบัน</b><p class="mut" style="margin:4px 0 0">สร้างกิจกรรม อัปโหลดภาพ ซ่อนภาพ และเข้าหน้าตั้งค่าได้</p><div class="ul">${[...staff].map(([e, m]) => uRow(byMail.get(e) || { email: e }, m ? '<small class="mut">ผู้ดูแลหลัก</small>' : `<button class="btn line sm" data-a="rmstaff" data-id="${esc(e)}">ลบ</button>`)).join('')}</div></section>`
     + `<section class="panel"><b>เพิ่มเจ้าหน้าที่</b><p class="mut" style="margin:4px 0 0">เลือกจากรายชื่อผู้ใช้งานที่เคยเข้าสู่ระบบแล้ว</p><div class="row" style="margin-top:12px"><input id="psq" type="search" placeholder="ค้นหาชื่อหรืออีเมล" aria-label="ค้นหาผู้ใช้งาน" value="${esc(S.ps)}"></div><div class="ul scroll" id="pl">${pickList()}</div></section>`;
-  main.innerHTML = hero('ตั้งค่า', 'ผู้ใช้งาน เจ้าหน้าที่ และบัญชี', 1)
-    + `<div class="row" style="margin-bottom:20px"><div class="seg" role="tablist" aria-label="หมวดการตั้งค่า">${tabs.map(([k, t]) => `<button type="button" role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" data-a="stab" data-id="${k}">${t}</button>`).join('')}</div></div>` + pane
+  main.innerHTML = hero('ตั้งค่า', 'ผู้ใช้งาน เจ้าหน้าที่ และบัญชี', 1) + meHtml()
+    + `<div class="row" style="margin:20px 0"><div class="seg" role="tablist" aria-label="หมวดการตั้งค่า">${tabs.map(([k, t]) => `<button type="button" role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" data-a="stab" data-id="${k}">${t}</button>`).join('')}</div></div>` + pane
     + `<section class="panel row"><span class="ut">บัญชีของคุณ<small class="mut">${esc(S.user.email)}</small></span><button class="btn line" data-a="logout">ออกจากระบบ</button></section>`;
+  meBind();
   const a = $('#usq'), b = $('#psq');
   if (a) a.oninput = e => { S.us = e.target.value; $('#ul').innerHTML = userList(); };
   if (b) b.oninput = e => { S.ps = e.target.value; $('#pl').innerHTML = pickList(); };
@@ -546,6 +585,9 @@ document.addEventListener('click', async e => {
     try { await setDoc(doc(db, 'staff', m), { by: S.user.email, at: serverTimestamp() }); S.sd.staff.set(m, 0); toast('ตั้งเป็นเจ้าหน้าที่แล้ว'); settingsView(); } catch (er) { b.disabled = false; toast(er.message); }
   }
   else if (k === 'rmstaff') { if (!confirm('ลบสิทธิ์เจ้าหน้าที่ ' + id + ' ?')) return; try { await deleteDoc(doc(db, 'staff', id)); S.sd.staff.delete(id); toast('ลบแล้ว'); settingsView(); } catch (er) { toast(er.message); } }
+  else if (k === 'mepick') $('#mefile')?.click();
+  else if (k === 'merm') { S.me.photo = ''; $('#me').outerHTML = meHtml(); meBind(); }
+  else if (k === 'mesave') saveMe(b);
   else if (k === 'pgm') openPG(id);
   else if (k === 'pgt') { const v = S.pgm; if (!v) return; v.sel.has(id) ? v.sel.delete(id) : v.sel.add(id); renderPG(); }
   else if (k === 'pgx') closePG();

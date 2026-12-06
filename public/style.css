@@ -341,3 +341,12 @@ a,button,.card,.opt,.roll,.drop{touch-action:manipulation}
 .dtabs button.on{background:var(--ac);color:var(--ac-ink)}
 .dtabs button:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 .dsel p{margin:6px 0 0;font-size:13px}.dsel p a{color:var(--fg);text-decoration:underline}.dsel p b{font-weight:500;color:var(--fg)}
+
+/* ===== v14 · โปรไฟล์ของฉัน (หน้าตั้งค่า) ===== */
+.me-b{display:flex;flex-wrap:wrap;align-items:center;gap:18px 24px;margin-top:16px}
+.me-av{flex:none;display:block}
+.me-av img,.me-av i{width:104px;height:104px;border-radius:50%;object-fit:cover;background:var(--line);display:grid;place-items:center;font:500 40px Prompt,Inter,sans-serif;font-style:normal}
+.me-f{flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:10px}
+.me-f label{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mut)}
+.me-f label input{flex:none;color:var(--fg)}
+.me-f small{font-size:12px}

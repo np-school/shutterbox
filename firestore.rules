@@ -28,6 +28,16 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // โปรไฟล์ที่แสดง (ชื่อ/รูป) ของแอดมินและเจ้าหน้าที่: ทุกคนในโดเมนอ่านได้ แก้ได้เฉพาะของตัวเอง (รูปเก็บเป็น data URL ขนาดเล็ก)
+    match /profiles/{mail} {
+      allow read: if member();
+      allow create, update: if (admin() || isStaff()) && request.auth.token.email == mail
+        && request.resource.data.keys().hasOnly(['name', 'photo', 'at'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60
+        && request.resource.data.photo is string && request.resource.data.photo.size() <= 60000;
+      allow delete: if false;
+    }
+
     // รายชื่อเจ้าหน้าที่: ทุกคนอ่านเอกสารของตัวเองได้ (ใช้เช็กสิทธิ์ตอนล็อกอิน) แอดมิน/เจ้าหน้าที่อ่านทั้งหมดได้ แก้ไขได้เฉพาะแอดมินหลัก
     match /staff/{mail} {
       allow read: if member() && (request.auth.token.email == mail || admin() || isStaff());
