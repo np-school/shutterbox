@@ -109,7 +109,7 @@ $('#file').onchange = $('#cam').onchange = e => { const f = e.target.files[0]; e
 
 onAuthStateChanged(auth, async u => {
   if (u && DOMAIN && !u.email.endsWith('@' + DOMAIN)) { main.innerHTML = '<p class="c">ต้องใช้บัญชีโรงเรียน</p>'; return signOut(auth); }
-  S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.ph = new Map(); S.fv = null; if (!u) { faceClear(); S.me = false; } else meRefresh();
+  S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.ph = new Map(); S.fv = null; S.pgData = null; if (!u) { faceClear(); S.me = false; } else meRefresh();
   if (u && !S.admin) { try { S.admin = (await getDoc(doc(db, 'staff', u.email))).exists(); } catch {} }
   if (u) setDoc(doc(db, 'users', u.uid), { email: u.email, name: u.displayName || '', photo: u.photoURL || '', lastSeen: serverTimestamp() }, { merge: true }).catch(() => {});
   ['#homeBtn', '#actBtn', '#pgBtn'].forEach(i => $(i).classList.toggle('hide', !u)); ['#adm', '#set'].forEach(i => $(i).classList.toggle('hide', !S.admin)); $('#out').classList.toggle('hide', !u || S.admin);
@@ -333,6 +333,7 @@ async function act(raw) {
 }
 const albSub = (a, day, n, hid) => [day ? `${a.date && day >= a.date && day <= (a.dateEnd || a.date) ? 'วันที่ ' + dayNo(a, day) + ' · ' : ''}${WDS[dow(day)]} ${sday(day)} ${pd(day).y}` : fmtR(a), n + ' ภาพ' + (S.edit && hid ? ` (ซ่อน ${hid})` : '')].filter(Boolean).join(' · ');
 function album(fresh) {
+  if (S.admin && !S.pgData && !S.pgP) pgLoad().catch(() => {});   // v33: อุ่นฟังก์ชัน + โหลดรายชื่อช่างภาพรอไว้ กดเลือกแล้วขึ้นทันที
   const { a, all, day } = S.alb, vis = S.edit ? all : all.filter(shown), list = day ? vis.filter(p => pday(p) === day) : vis; S.list = list;
   const dk = [...new Set(vis.map(pday).filter(Boolean))].sort();
   const tabs = rng(a) && dk.length > 1 ? `<nav class="dtabs" aria-label="เลือกวัน"><a href="#act-${a.id}" class="${day ? '' : 'on'}">ทุกวัน<small>${vis.length}</small></a>${dk.map(k => `<a href="#act-${a.id}~${k}" class="${day === k ? 'on' : ''}">${k >= a.date && k <= a.dateEnd ? 'วันที่ ' + dayNo(a, k) + ' · ' : ''}${WDS[dow(k)]} ${sday(k)}<small>${vis.filter(p => pday(p) === k).length}</small></a>`).join('')}</nav>` : '';
@@ -431,6 +432,8 @@ function renderPG() {
   l.innerHTML = L.map(u => { const on = v.sel.has(u.email); return uRow(u, `<button type="button" class="btn sm${on ? '' : ' line'}" data-a="pgt" data-id="${esc(u.email)}" aria-pressed="${on}">${on ? '✓ เลือกแล้ว' : 'เลือก'}</button>`); }).join('') || '<p class="mut">ไม่พบรายชื่อ</p>';
   $('#pgc').textContent = `เลือกแล้ว ${v.sel.size} คน`;
 }
+// v33: รายชื่อช่างภาพแคชไว้ในเครื่อง (แสดงทันที แล้วรีเฟรชเงียบๆ ถ้าเก่ากว่า 30 วินาที) · ร้องขอซ้อนกันรวมเป็นครั้งเดียว
+const pgLoad = () => (S.pgP ||= call('listPhotographers')().then(r => { S.pgData = r.data.list; S.pgAt = Date.now(); return S.pgData; }).finally(() => { S.pgP = null; }));
 async function openPG(id) {
   const a = S.acts.find(x => x.id === id); if (!a) return; closePG();
   const m = document.createElement('div'); m.id = 'pgm'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-label', 'เลือกช่างภาพ');
@@ -439,23 +442,32 @@ async function openPG(id) {
   document.body.appendChild(m);
   S.pgm = { id, sel: new Set((a.photographers || []).map(x => x.email)), list: [], q: '' };
   $('#pgq').oninput = e => { S.pgm.q = e.target.value; renderPG(); };
-  try {
-    const pool = (await call('listPhotographers')()).data.list;
+  const apply = pool => {
     if (!S.pgm || S.pgm.id !== id) return;
     const seen = new Set(pool.map(u => u.email));
     S.pgm.list = [...pool, ...(a.photographers || []).filter(x => !seen.has(x.email))].map(pf);
     renderPG();
-  } catch (er) { closePG(); toast(er.message); }
+  };
+  if (S.pgData) apply(S.pgData);
+  if (!S.pgData || Date.now() - S.pgAt > 3e4) {
+    try { apply(await pgLoad()); }
+    catch (er) { if (!S.pgData) { closePG(); toast(er.message); } }
+  }
 }
-async function savePG(b) {
-  const v = S.pgm; if (!v) return; b.disabled = true;
-  try {
-    const r = (await call('setPhotographers')({ id: v.id, emails: [...v.sel] })).data;
-    const a = S.acts.find(x => x.id === v.id); if (a) a.photographers = r.photographers;
-    if (S.alb && S.alb.a.id === v.id) S.alb.a.photographers = r.photographers;
-    closePG(); toast('บันทึกช่างภาพแล้ว');
+async function savePG() {   // v33: อัปเดตหน้าจอทันที แล้วบันทึกเบื้องหลัง · ถ้าไม่สำเร็จค่อยย้อนกลับ
+  const v = S.pgm; if (!v) return;
+  const a = S.acts.find(x => x.id === v.id), prev = a ? a.photographers : null, byE = new Map(v.list.map(u => [u.email, u])), emails = [...v.sel];
+  const draw = () => {
+    if (S.alb && S.alb.a.id === v.id) S.alb.a.photographers = a ? a.photographers : [];
     if (location.hash.startsWith('#act-') && S.alb) album(); else if (location.hash === '#manage' && S.step === 2 && S.sel === v.id) s2();
-  } catch (er) { b.disabled = false; toast(er.message); }
+  };
+  if (a) a.photographers = emails.map(e => { const u = byE.get(e); return { email: e, name: u?.name || e.split('@')[0], photo: u?.photo || '' }; });
+  closePG(); draw();
+  try {
+    const r = (await call('setPhotographers')({ id: v.id, emails })).data;
+    if (a) a.photographers = r.photographers;
+    draw(); toast('บันทึกช่างภาพแล้ว');
+  } catch (er) { if (a) a.photographers = prev; draw(); toast('บันทึกช่างภาพไม่สำเร็จ: ' + er.message); }
 }
 addEventListener('keydown', e => { if (e.key === 'Escape') { closePG(); faceSheetClose(); } });
 
@@ -902,7 +914,7 @@ document.addEventListener('click', async e => {
   else if (k === 'pgm') openPG(id);
   else if (k === 'pgt') { const v = S.pgm; if (!v) return; v.sel.has(id) ? v.sel.delete(id) : v.sel.add(id); renderPG(); }
   else if (k === 'pgx') closePG();
-  else if (k === 'pgs') savePG(b);
+  else if (k === 'pgs') savePG();
   else if (k === 'adel') {
     const a = S.acts.find(x => x.id === id); if (!a) return;
     if (!confirm(`ลบอัลบั้ม "${a.name}" ?\n\nภาพทั้งหมด ${a.count || 0} ภาพจะหายจากเว็บ และโฟลเดอร์ใน Google Drive จะถูกย้ายไปถังขยะ\nการลบนี้ย้อนกลับในเว็บไม่ได้`)) return;

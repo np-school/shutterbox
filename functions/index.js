@@ -1,7 +1,6 @@
 const { onRequest, onCall, HttpsError } = require('firebase-functions/v2/https');
 const admin = require('firebase-admin');
 const { Readable } = require('stream');
-const { google } = require('googleapis');
 admin.initializeApp();
 const db = admin.firestore();
 const REGION = 'asia-southeast1';
@@ -10,10 +9,11 @@ const wrap = fn => async (req) => {
   try { return await fn(req); }
   catch (e) { if (e instanceof HttpsError) throw e; console.error(e); throw new HttpsError('failed-precondition', 'Drive: ' + (e.errors?.[0]?.message || e.message)); }
 };
-const drive = () => google.drive({
+// v33: โหลด googleapis (ไลบรารีใหญ่) ตอนใช้ Drive จริงเท่านั้น ฟังก์ชันที่ไม่แตะ Drive เช่น listPhotographers จะสตาร์ทเย็นเร็วขึ้นมาก
+let _google; const drive = () => { _google ||= require('googleapis').google; return _google.drive({
   version: 'v3',
-  auth: new google.auth.GoogleAuth({ scopes: ['https://www.googleapis.com/auth/drive'] }),
-});
+  auth: new _google.auth.GoogleAuth({ scopes: ['https://www.googleapis.com/auth/drive'] }),
+}); };
 const admins = () => (process.env.ADMIN_EMAILS || '').split(',').map(s => s.trim());
 const okDomain = e => !process.env.ALLOWED_DOMAIN || (e || '').endsWith('@' + process.env.ALLOWED_DOMAIN);
 
@@ -206,20 +206,23 @@ const whoIs = async emails => {
 };
 const staffPool = async () => [...new Set([...admins().filter(Boolean), ...(await db.collection('staff').select().get()).docs.map(d => d.id)])];
 exports.listPhotographers = onCall({ region: REGION }, wrap(async (req) => {
-  if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
-  const list = await whoIs(await staffPool());
+  const [ok, list] = await Promise.all([isAdmin(req.auth?.token?.email), staffPool().then(whoIs)]);   // v33: ตรวจสิทธิ์กับโหลดรายชื่อพร้อมกัน
+  if (!ok) throw new HttpsError('permission-denied', 'admin only');
   return { list: list.sort((a, b) => a.name.localeCompare(b.name, 'th')) };
 }));
 exports.setPhotographers = onCall({ region: REGION }, wrap(async (req) => {
-  if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
   const { id, emails } = req.data || {};
   if (!id || !Array.isArray(emails)) throw new HttpsError('invalid-argument', 'ข้อมูลไม่ถูกต้อง');
-  const ref = db.doc(`activities/${String(id)}`), snap = await ref.get();
+  const asked = [...new Set(emails.map(e => String(e).trim().toLowerCase()))].slice(0, 60);
+  const ref = db.doc(`activities/${String(id)}`);
+  // v33: ทุกอย่างที่ต้องอ่านวิ่งพร้อมกัน (เดิมต่อคิวกัน 4 รอบ) แล้วค่อยตรวจผล
+  const [ok, snap, poolList, who] = await Promise.all([isAdmin(req.auth?.token?.email), ref.get(), staffPool(), whoIs(asked)]);
+  if (!ok) throw new HttpsError('permission-denied', 'admin only');
   if (!snap.exists) throw new HttpsError('not-found', 'ไม่พบกิจกรรม');
-  const cur = snap.data().photographers || [], pool = new Set(await staffPool());
-  const want = [...new Set(emails.map(e => String(e).trim().toLowerCase()))].filter(e => pool.has(e) || cur.some(x => x.email === e)).slice(0, 30);
-  const keep = new Map(cur.map(x => [x.email, x])), fresh = await whoIs(want.filter(e => !keep.has(e)));
-  const photographers = want.map(e => keep.get(e) || fresh.find(x => x.email === e));
+  const cur = snap.data().photographers || [], pool = new Set(poolList);
+  const want = asked.filter(e => pool.has(e) || cur.some(x => x.email === e)).slice(0, 30);
+  const keep = new Map(cur.map(x => [x.email, x])), byE = new Map(who.map(x => [x.email, x]));
+  const photographers = want.map(e => keep.get(e) || byE.get(e));
   await ref.update({ photographers });
   return { photographers };
 }));
