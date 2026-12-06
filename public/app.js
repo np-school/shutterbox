@@ -3,8 +3,15 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signO
 import { getFirestore, collection, getDocs, doc, updateDoc } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-functions.js';
 
-const firebaseConfig = { /* วางค่าจาก Firebase Console > Project settings */ };
-const DOMAIN = 'nongki.ac.th';       // โดเมนโรงเรียน ('' = ทุกบัญชี Google ต้องแก้ rules และ .env ด้วย)
+const firebaseConfig = { /* วางค่าจาก Firebase Console > Project settings */ };const firebaseConfig = {
+  apiKey: "AIzaSyD4s6XFH4aTJqQ3m-LW2nKHQOV3YWLCzGQ",
+  authDomain: "shutterbox-np.firebaseapp.com",
+  projectId: "shutterbox-np",
+  storageBucket: "shutterbox-np.firebasestorage.app",
+  messagingSenderId: "50446743728",
+  appId: "1:50446743728:web:fc479eacc8252f98982375",
+  measurementId: "G-0R0R52E261"
+};const DOMAIN = 'nongki.ac.th';       // โดเมนโรงเรียน ('' = ทุกบัญชี Google ต้องแก้ rules และ .env ด้วย)
 const THRESHOLD = 0.5;                   // ยิ่งต่ำยิ่งเข้มงวด
 const MODELS = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/model';
 
