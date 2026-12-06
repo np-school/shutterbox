@@ -4,7 +4,7 @@ import { getFirestore, collection, getDocs, doc, updateDoc } from 'https://www.g
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-functions.js';
 
 const firebaseConfig = { /* วางค่าจาก Firebase Console > Project settings */ };
-const DOMAIN = 'YOUR-SCHOOL.ac.th';       // โดเมนโรงเรียน ('' = ทุกบัญชี Google ต้องแก้ rules และ .env ด้วย)
+const DOMAIN = 'nongki.ac.th';       // โดเมนโรงเรียน ('' = ทุกบัญชี Google ต้องแก้ rules และ .env ด้วย)
 const THRESHOLD = 0.5;                   // ยิ่งต่ำยิ่งเข้มงวด
 const MODELS = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/model';
 

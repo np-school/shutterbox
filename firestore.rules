@@ -4,10 +4,10 @@ service cloud.firestore {
     // แก้โดเมนและอีเมลแอดมินให้ตรงกับโรงเรียน
     function member() {
       return request.auth != null && request.auth.token.email_verified
-        && request.auth.token.email.matches('.*@YOUR-SCHOOL\\.ac\\.th$');
+        && request.auth.token.email.matches('.*@nongki\\.ac\\.th$');
     }
     function admin() {
-      return member() && request.auth.token.email in ['admin@YOUR-SCHOOL.ac.th'];
+      return member() && request.auth.token.email in ['nattapol@nongki.ac.th'];
     }
     match /activities/{id} { allow read: if member(); allow write: if false; }
     match /photos/{id} { allow read: if member(); allow update: if admin(); allow create, delete: if false; }
