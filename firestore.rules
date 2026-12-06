@@ -9,7 +9,12 @@ service cloud.firestore {
     function admin() {
       return member() && request.auth.token.email in ['nattapol@nongki.ac.th'];
     }
+    // เจ้าหน้าที่ (เอกสาร staff/{อีเมล}) ซ่อน/แสดงภาพได้ แก้ได้เฉพาะฟิลด์ hidden
+    function staff() {
+      return member() && exists(/databases/$(db)/documents/staff/$(request.auth.token.email))
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hidden']);
+    }
     match /activities/{id} { allow read: if member(); allow write: if false; }
-    match /photos/{id} { allow read: if member(); allow update: if admin(); allow create, delete: if false; }
+    match /photos/{id} { allow read: if member(); allow update: if admin() || staff(); allow create, delete: if false; }
   }
 }

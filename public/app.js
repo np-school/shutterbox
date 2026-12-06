@@ -1,6 +1,6 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
-import { getFirestore, collection, getDocs, doc, updateDoc } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+import { getFirestore, collection, getDocs, getDoc, setDoc, deleteDoc, serverTimestamp, doc, updateDoc, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-functions.js';
 
 const firebaseConfig = {
@@ -25,18 +25,35 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '
 const kb = b => (b / 1048576).toFixed(1) + ' MB';
 const hue = a => [...a.id].reduce((s, c) => s + c.charCodeAt(0), 0) % 360;
 const fmt = iso => iso ? new Date(iso + 'T00:00:00').toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-const S = { user: null, admin: false, acts: [], photos: null, list: [], li: 0, lk: 0, models: false, step: 1, sel: null, files: [], q: '', nw: false, run: false, ix: false };
+const MS = ['', 'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+const pd = iso => { const [y, m, d] = iso.split('-').map(Number); return { y: y + 543, m, d }; };
+// วันที่ของกิจกรรม: วันเดียว "6 ธ.ค. 2569" · หลายวัน "2-4 ธ.ค. 2569" · ข้ามเดือน "30 พ.ย. - 2 ธ.ค. 2569"
+const fmtR = a => {
+  if (!a || !a.date) return '';
+  const s = pd(a.date); if (!a.dateEnd || a.dateEnd <= a.date) return `${s.d} ${MS[s.m]} ${s.y}`;
+  const e = pd(a.dateEnd);
+  return s.y !== e.y ? `${s.d} ${MS[s.m]} ${s.y} – ${e.d} ${MS[e.m]} ${e.y}` : s.m !== e.m ? `${s.d} ${MS[s.m]} – ${e.d} ${MS[e.m]} ${e.y}` : `${s.d}–${e.d} ${MS[s.m]} ${s.y}`;
+};
+const S = { cal: { y: new Date().getFullYear(), m: new Date().getMonth(), sel: '', end: '', open: false }, user: null, admin: false, acts: [], photos: null, list: [], li: 0, lk: 0, models: false, step: 1, sel: null, files: [], q: '', nw: false, run: false, ix: false };
 const cache = new Map();
+const shown = p => !p.hidden;                                   // ภาพที่เจ้าหน้าที่ซ่อนไว้ ผู้ใช้ทั่วไปจะไม่เห็น
+const pday = p => p.createdTime ? new Date(p.createdTime).toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' }) : '';
 
+// ---------- อนิเมชันกดปุ่ม/สลับแท็บ แบบลูกบอลเด้งดึ๋ง ----------
+const BOING = '.btn,.seg button,.nav-item,.hbtn,.opt,.roll,.cal-g button,.th button';
+function boing(el) { if (!el) return; el.classList.remove('boing'); void el.offsetWidth; el.classList.add('boing'); }
+document.addEventListener('click', e => { const t = e.target.closest(BOING); if (t && !t.disabled) boing(t); }, true);
+document.addEventListener('animationend', e => { if (e.animationName === 'boing') e.target.classList.remove('boing'); }, true);
+document.addEventListener('touchstart', () => {}, { passive: true });   // ให้ :active ทำงานบน iOS Safari
 function toast(m) { const t = $('#t'); t.textContent = m; t.classList.add('on'); clearTimeout(t.k); t.k = setTimeout(() => t.classList.remove('on'), 3000); }
 const login = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(e => toast(e.message));
 const hero = (t, sub, s) => `<section class="hero${s ? ' s' : ''}"><h2>${t}</h2><p>${sub}</p></section>`;
-const bar = x => `<div class="bar"><a class="btn line" href="#home">← กิจกรรมทั้งหมด</a>${x || ''}</div>`;
+const bar = x => `<div class="bar"><a class="btn line" href="#activities">← กิจกรรมทั้งหมด</a>${x || ''}</div>`;
 
 // ---------- PWA: ลงทะเบียน + แจ้งเมื่อมีเวอร์ชันใหม่ ----------
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').then(reg => {
-    const ask = w => { $('#upd').classList.remove('hide'); $('#updb').onclick = () => { S.upd = 1; w.postMessage('skip'); }; };
+    const ask = w => { const u = $('#upd'), b = $('#updb'); if (!u || !b) return; u.classList.remove('hide'); b.onclick = () => { S.upd = 1; w.postMessage('skip'); }; };
     if (reg.waiting && navigator.serviceWorker.controller) ask(reg.waiting);
     reg.addEventListener('updatefound', () => { const w = reg.installing; w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) ask(w); }); });
   });
@@ -44,16 +61,15 @@ if ('serviceWorker' in navigator) {
 }
 
 // ---------- เข้าสู่ระบบ ----------
-$('#out').onclick = () => signOut(auth);
-$('#adm').onclick = () => go('manage');
-$('#homeBtn').onclick = () => go('home');
-$('#faceBtn').onclick = () => $('#file').click();
+const outBtn = $('#out'); if (outBtn) outBtn.onclick = () => signOut(auth);
 $('#file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) faceSearch(f); };
 
 onAuthStateChanged(auth, async u => {
   if (u && DOMAIN && !u.email.endsWith('@' + DOMAIN)) { main.innerHTML = '<p class="c">ต้องใช้บัญชีโรงเรียน</p>'; return signOut(auth); }
   S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.photos = null;
-  ['#out', '#faceBtn', '#homeBtn'].forEach(i => $(i).classList.toggle('hide', !u)); $('#adm').classList.toggle('hide', !S.admin);
+  if (u && !S.admin) { try { S.admin = (await getDoc(doc(db, 'staff', u.email))).exists(); } catch {} }
+  if (u) setDoc(doc(db, 'users', u.uid), { email: u.email, name: u.displayName || '', photo: u.photoURL || '', lastSeen: serverTimestamp() }, { merge: true }).catch(() => {});
+  ['#homeBtn', '#actBtn'].forEach(i => $(i).classList.toggle('hide', !u)); ['#adm', '#set'].forEach(i => $(i).classList.toggle('hide', !S.admin)); $('#out').classList.toggle('hide', !u || S.admin);
   if (!u) return landing();
   main.innerHTML = '<div class="grid acts" style="margin-top:48px">' + '<div class="sk"></div>'.repeat(6) + '</div>';
   try { await loadActs(); } catch (e) { main.innerHTML = `<p class="c err">โหลดข้อมูลไม่สำเร็จ: ${esc(e.message)}</p>`; return; }
@@ -78,7 +94,7 @@ function pillPlace(anim) {
 }
 if (window.ResizeObserver) new ResizeObserver(() => pillPlace(false)).observe(nav);
 function setNav() {
-  const h = location.hash.slice(1) || 'home', r = h.startsWith('act-') ? 'home' : h;
+  const h = location.hash.slice(1) || 'home', r = h.startsWith('act-') || h === 'face' ? 'activities' : h;
   nav.querySelectorAll('.nav-item[data-r]').forEach(b => b.classList.toggle('on', b.dataset.r === r));
   pillPlace(true);
 }
@@ -92,7 +108,7 @@ function route() {
 function draw() {
   const h = location.hash.slice(1) || 'home'; scrollTo(0, 0);
   if (!S.user) return landing();
-  return h === 'manage' ? manage() : h === 'face' ? faceView() : h.startsWith('act-') ? act(h.slice(4)) : home();
+  return h === 'manage' ? manage() : h === 'settings' ? settings() : h === 'activities' ? activities() : h === 'face' ? faceView() : h.startsWith('act-') ? act(h.slice(4)) : home();
 }
 addEventListener('hashchange', route);
 
@@ -111,29 +127,139 @@ const lazy = id => `<img class="ph" data-id="${id}" alt="">`;
 const watch = () => main.querySelectorAll('img[data-id]').forEach(i => io.observe(i));
 
 // ---------- หน้าผู้ใช้ ----------
-function home() {
-  main.innerHTML = hero('ภาพแห่งความทรงจำ<br>ของชาวหนองกี่พิทยาคม', 'คลังภาพกิจกรรม โดยชุมนุมถ่ายภาพ')
-    + '<div class="row" style="margin-bottom:28px"><button class="btn" data-a="face">📸 ค้นหาภาพของฉันด้วยใบหน้า</button><input id="q" type="search" placeholder="ค้นหากิจกรรม" aria-label="ค้นหากิจกรรม"></div><div id="g"></div>';
-  grid(''); $('#q').oninput = e => grid(e.target.value);
+// ---------- การ์ดกิจกรรมแบบไทม์ไลน์ (v10): รูปใหญ่ · วันที่เป็นป้ายเหลือง · กิจกรรมหลายวันแสดงแยกรายวัน ----------
+const MF = ['', 'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+const WD = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'], WDS = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
+const PIC = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M4 16l4.5-4.5 3.5 3.5 2.5-2.5L20 17"/><circle cx="15.5" cy="8.8" r="1.2"/></svg>';
+const FACE = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="11" r="3"/><path d="M7 17c.8-2 2.7-3 5-3s4.2 1 5 3"/></svg>';
+const rng = a => !!(a.date && a.dateEnd && a.dateEnd > a.date);
+const dow = iso => new Date(iso + 'T00:00:00').getDay();
+const dayNo = (a, iso) => Math.round((new Date(iso + 'T00:00:00') - new Date(a.date + 'T00:00:00')) / 864e5) + 1;
+const sday = iso => { const p = pd(iso); return `${p.d} ${MS[p.m]}`; };
+const dowTxt = a => {
+  if (!a.date) return a.year ? 'ปี ' + esc(a.year) : '';
+  if (rng(a)) return `${esc(fmtR(a))} · ${dayNo(a, a.dateEnd)} วัน`;
+  const p = pd(a.date); return `วัน${WD[dow(a.date)]}ที่ ${p.d} ${MS[p.m]} ${p.y}`;
+};
+const cnt = a => `<span class="c-cnt">${PIC}${rng(a) ? dayNo(a, a.dateEnd) + ' วัน · ' : ''}${a.count || 0} ภาพ</span>`;
+const cover = id => `<div class="pw">${id ? lazy(id) : '<div class="ph"></div>'}</div>`;
+const badge = a => {
+  if (!a.date) return '';
+  const s = pd(a.date), e = rng(a) ? pd(a.dateEnd) : null;
+  return `<div class="c-when" aria-hidden="true"><b${e ? ' class="r"' : ''}>${e ? s.d + '–' + e.d : s.d}</b><i>${MS[s.m]}</i></div>`;
+};
+// ปุ่มภาพแยกรายวัน (เฉพาะกิจกรรมหลายวันที่มีข้อมูล dayStats จากการซิงก์/อัปโหลด)
+const dayHtml = a => {
+  const ds = a.dayStats; if (!rng(a) || !ds) return '';
+  const L = Object.keys(ds).filter(k => k >= a.date && k <= a.dateEnd && ds[k].count).sort();
+  return L.length ? `<div class="c-days">${L.map(k => `<a class="c-day" href="#act-${a.id}~${k}"><div class="pw">${ds[k].coverId ? lazy(ds[k].coverId) : '<div class="ph"></div>'}</div><div><b>วันที่ ${dayNo(a, k)}</b><span>${WDS[dow(k)]} ${sday(k)}</span><i>${ds[k].count} ภาพ</i></div></a>`).join('')}</div>` : '';
+};
+const actRow = (a, flip) => {
+  const dh = dayHtml(a), big = dh || a._wide;
+  return `<div class="c-row${big ? ' multi' + (flip ? ' flip' : '') : ''}"><a class="c-media" href="#act-${a.id}">${cover(a.coverId)}${badge(a)}</a><div class="c-body"><a class="c-main" href="#act-${a.id}"><p class="c-dow">${dowTxt(a)}</p><h3>${esc(a.name)}</h3><p class="c-meta">${cnt(a)}</p></a>${dh}</div></div>`;
+};
+// กิจกรรมที่เหลืออยู่ลำพังในแถว (2 คอลัมน์) ให้ขยายเต็มแถว จะได้ไม่มีช่องว่าง
+function actList(L) {
+  let run = []; const flush = () => { if (run.length % 2) run[run.length - 1]._wide = 1; run = []; };
+  L.forEach(a => { a._wide = 0; if (dayHtml(a)) flush(); else run.push(a); }); flush();
+  let n = 0;
+  return `<div class="c-list">${L.map(a => actRow(a, (dayHtml(a) || a._wide) && n++ % 2)).join('')}</div>`;
 }
-function grid(q) {
-  q = q.trim(); const L = S.acts.filter(a => (a.name || '').includes(q)), Y = a => a.year || 'อื่น ๆ';
-  const ys = [...new Set(L.map(Y))].sort((a, b) => b.localeCompare(a, 'th', { numeric: true }));
-  $('#g').innerHTML = ys.map(y => `<section class="yr"><h3>${esc(y)}</h3><div class="grid acts">` + L.filter(a => Y(a) === y)
-    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.name.localeCompare(b.name, 'th'))
-    .map(a => `<a class="card act" href="#act-${a.id}">${a.coverId ? lazy(a.coverId) : '<div class="ph"></div>'}<div class="cap"><span>${esc(a.name)}</span><small>${[fmt(a.date), (a.count || 0) + ' ภาพ'].filter(Boolean).join(' · ')}</small></div></a>`).join('')
-    + '</div></section>').join('') || '<p class="mut c">ไม่พบกิจกรรม</p>';
+function monthGroups(L) {
+  const g = new Map(); L.forEach(a => { const k = a.date ? a.date.slice(0, 7) : 'x'; if (!g.has(k)) g.set(k, []); g.get(k).push(a); });
+  return [...g].map(([k, l]) => `<h2 class="c-mon">${k === 'x' ? 'ไม่ระบุวันที่' : MF[+k.slice(5)] + ' ' + (+k.slice(0, 4) + 543)}<small>${l.length} กิจกรรม</small></h2>` + actList(l)).join('');
+}
+function home() {
+  const L = [...S.acts].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.name || '').localeCompare(b.name || '', 'th'));
+  if (!L.length) { main.innerHTML = '<p class="mut c" style="margin-top:96px">ยังไม่มีกิจกรรม</p>'; return; }
+  const f = L[0];
+  main.innerHTML = `<section class="c-intro"><div><h1>กิจกรรมล่าสุด</h1><p>${L.length} กิจกรรม${f.date ? ' · อัปเดตล่าสุด ' + esc(fmtR(f)) : ''}</p></div><button class="btn line" data-a="face">${FACE}ค้นหาภาพของฉันด้วยใบหน้า</button></section>`
+    + `<a class="c-feat" href="#act-${f.id}">${cover(f.coverId)}<div><span class="c-chip">ล่าสุด</span><div class="c-date">${dowTxt(f)}</div><h2>${esc(f.name)}</h2><p class="c-meta">${cnt(f)}</p><span class="btn">ดูภาพทั้งหมด →</span></div></a>`
+    + monthGroups(L.slice(1, 13))
+    + '<div class="c" style="margin:36px 0 40px"><a class="btn line" href="#activities">ดูกิจกรรมทั้งหมด</a></div>';
   watch();
 }
-const photos = list => list.length ? '<div class="grid">' + list.map((p, i) => `<div class="card" data-a="lb" data-i="${i}">${lazy(p.id)}</div>`).join('') + '</div>' : '<p class="mut c">ไม่พบภาพ</p>';
-async function act(id) {
-  const a = S.acts.find(x => x.id === id); if (!a) return go('home');
-  const add = S.admin ? `<button class="btn" data-a="add" data-id="${a.id}">＋ เพิ่มภาพในกิจกรรมนี้</button>` : '';
-  main.innerHTML = bar(add) + hero(esc(a.name), [fmt(a.date), 'กำลังโหลดภาพ...'].filter(Boolean).join(' · '), 1);
-  const list = (await loadPhotos()).filter(p => p.activityId === id); if (location.hash !== '#act-' + id) return;
-  S.list = list;
-  main.innerHTML = bar(add) + hero(esc(a.name), [fmt(a.date), list.length + ' ภาพ'].filter(Boolean).join(' · '), 1) + photos(list); watch();
+const SORTS = [['new', 'ล่าสุดก่อน'], ['az', 'ตามตัวอักษร ก-ฮ']];
+function activities() {
+  S.sort = 'new';   // เปิดแท็บนี้ทุกครั้งให้เรียงวันที่ล่าสุดขึ้นก่อนเสมอ
+  main.innerHTML = hero('กิจกรรม', 'ภาพทั้งหมด เรียงจากล่าสุด', 1)
+    + '<div class="row" style="margin-bottom:16px"><button class="btn" data-a="face">ค้นหาภาพของฉันด้วยใบหน้า</button><input id="q" type="search" placeholder="ค้นหากิจกรรมหรือภาพ" aria-label="ค้นหา"></div>'
+    + `<div class="row sortbar" style="margin-bottom:28px"><span class="mut">เรียงลำดับ</span><div class="seg" role="group" aria-label="เรียงลำดับอัลบั้ม">${SORTS.map(([k, t]) => `<button type="button" class="${S.sort === k ? 'on' : ''}" aria-pressed="${S.sort === k}" data-a="sort" data-id="${k}">${t}</button>`).join('')}</div></div><div id="g"></div>`;
+  grid(''); $('#q').oninput = e => grid(e.target.value);
 }
+async function photoHits(q) {
+  const k = S.gk = (S.gk || 0) + 1, ql = q.toLowerCase();
+  const P = (await loadPhotos()).filter(shown).filter(p => (p.name || '').toLowerCase().includes(ql)).slice(0, 60);
+  if (k !== S.gk || !$('#g')) return;
+  S.list = P;
+  if (P.length) { $('#g').insertAdjacentHTML('beforeend', `<section class="yr"><h3>ภาพ</h3>${photos(P)}</section>`); watch(); }
+}
+const byNew = (a, b) => (b.date || '').localeCompare(a.date || '') || (a.name || '').localeCompare(b.name || '', 'th');
+const byAz = (a, b) => (a.name || '').localeCompare(b.name || '', 'th') || (b.date || '').localeCompare(a.date || '');
+function grid(q) {
+  q = q.trim(); S.gk = (S.gk || 0) + 1; const ql = q.toLowerCase(), L = S.acts.filter(a => !q || (a.name || '').toLowerCase().includes(ql) || (a.date || '').includes(q) || (a.dateEnd || '').includes(q) || fmtR(a).includes(q));
+  $('#g').innerHTML = !L.length ? '<p class="mut c">ไม่พบกิจกรรม</p>'
+    : S.sort === 'az' ? actList([...L].sort(byAz))   // เรียงตามตัวอักษร: รวมเป็นรายการเดียว
+    : monthGroups([...L].sort(byNew));               // ค่าเริ่มต้น: เดือนล่าสุดก่อน และวันที่ล่าสุดก่อนในแต่ละเดือน
+  watch(); if (q) photoHits(q);
+}
+const photos = list => list.length ? '<div class="grid">' + list.map((p, i) => `<div class="card" data-a="lb" data-i="${i}">${lazy(p.id)}</div>`).join('') + '</div>' : '<p class="mut c">ไม่พบภาพ</p>';
+async function act(raw) {
+  const [id, day = ''] = raw.split('~'), a = S.acts.find(x => x.id === id); if (!a) return go('home');   // #act-ID หรือ #act-ID~2026-11-04 (เฉพาะวันนั้น)
+  S.edit = false; S.pick = new Set(); S.df = S.dt = '';
+  main.innerHTML = bar() + hero(esc(a.name), [fmtR(a), 'กำลังโหลดภาพ...'].filter(Boolean).join(' · '), 1);
+  const all = (await loadPhotos()).filter(p => p.activityId === id).sort((x, y) => (x.createdTime || '').localeCompare(y.createdTime || '') || (x.name || '').localeCompare(y.name || ''));
+  if (location.hash !== '#act-' + raw) return;
+  S.alb = { a, all, day }; album();
+}
+function album() {
+  const { a, all, day } = S.alb, vis = S.edit ? all : all.filter(shown), list = day ? vis.filter(p => pday(p) === day) : vis; S.list = list;
+  const dk = [...new Set(vis.map(pday).filter(Boolean))].sort();
+  const tabs = rng(a) && dk.length > 1 ? `<nav class="dtabs" aria-label="เลือกวัน"><a href="#act-${a.id}" class="${day ? '' : 'on'}">ทุกวัน<small>${vis.length}</small></a>${dk.map(k => `<a href="#act-${a.id}~${k}" class="${day === k ? 'on' : ''}">${k >= a.date && k <= a.dateEnd ? 'วันที่ ' + dayNo(a, k) + ' · ' : ''}${WDS[dow(k)]} ${sday(k)}<small>${vis.filter(p => pday(p) === k).length}</small></a>`).join('')}</nav>` : '';
+  const hid = all.filter(p => p.hidden).length, days = all.map(pday).filter(Boolean).sort(), lo = days[0] || '', hi = days[days.length - 1] || '';
+  const add = S.admin ? `<span class="row"><button class="btn line" data-a="aedit">${S.edit ? 'เสร็จสิ้น' : 'แก้ไข'}</button><button class="btn" data-a="add" data-id="${a.id}">＋ เพิ่มภาพในกิจกรรมนี้</button></span>` : '';
+  const ebar = S.edit ? `<div class="ebar"><div class="row"><label>จากวันที่<input type="date" id="df" value="${S.df}"></label><label>ถึงวันที่<input type="date" id="dt" value="${S.dt}"></label></div>`
+    + `<p class="mut">${lo ? `เลือกช่วงวันที่ได้อิสระ รวมถึงวันที่ย้อนหลัง (ภาพในอัลบั้มนี้ถ่ายระหว่าง ${fmt(lo)} ถึง ${fmt(hi)}) หรือแตะที่ภาพเพื่อเลือกทีละภาพ` : 'แตะที่ภาพเพื่อเลือก'}</p>`
+    + `<div class="row"><button class="btn line" data-a="aall">เลือกทั้งหมด</button><button class="btn line" data-a="anone">ล้างที่เลือก</button><span class="mut" id="ecnt"></span></div>`
+    + `<div class="row"><button class="btn hide" id="ehide" data-a="ahide"></button><button class="btn line hide" id="eshow" data-a="ashow"></button></div></div>` : '';
+  const body = !S.edit ? photos(list) : list.length ? '<div class="grid">' + list.map(p => `<div class="card pk${p.hidden ? ' hid' : ''}${S.pick.has(p.id) ? ' on' : ''}" data-a="asel" data-pid="${p.id}" title="${esc(pday(p))}">${lazy(p.id)}<span class="ck" aria-hidden="true"></span></div>`).join('') + '</div>' : '<p class="mut c">ไม่พบภาพ</p>';
+  main.innerHTML = bar(add) + hero(esc(a.name), [day ? `${a.date && day >= a.date && day <= (a.dateEnd || a.date) ? 'วันที่ ' + dayNo(a, day) + ' · ' : ''}${WDS[dow(day)]} ${sday(day)} ${pd(day).y}` : fmtR(a), list.length + ' ภาพ' + (S.edit && hid ? ` (ซ่อน ${hid})` : '')].filter(Boolean).join(' · '), 1) + tabs + ebar + body;
+  watch(); editStat();
+}
+function editStat() {
+  const c = $('#ecnt'); if (!c) return;
+  const sel = S.alb.all.filter(p => S.pick.has(p.id)), nh = sel.filter(p => !p.hidden).length, ns = sel.length - nh;
+  c.textContent = sel.length ? `เลือก ${sel.length} ภาพ` : 'ยังไม่ได้เลือกภาพ';
+  const h = $('#ehide'), v = $('#eshow');
+  h.textContent = `ซ่อนภาพที่เลือก (${nh})`; h.classList.toggle('hide', !nh);
+  v.textContent = `แสดงภาพที่เลือกอีกครั้ง (${ns})`; v.classList.toggle('hide', !ns);
+}
+function syncPick() { main.querySelectorAll('[data-pid]').forEach(c => c.classList.toggle('on', S.pick.has(c.dataset.pid))); editStat(); }
+async function setHidden(v) {
+  const ids = S.alb.all.filter(p => S.pick.has(p.id) && !!p.hidden !== v).map(p => p.id);
+  if (!ids.length) return toast('เลือกภาพก่อน');
+  try {
+    for (let i = 0; i < ids.length; i += 400) { const wb = writeBatch(db); ids.slice(i, i + 400).forEach(id => wb.update(doc(db, 'photos', id), { hidden: v })); await wb.commit(); }
+    S.alb.all.forEach(p => { if (ids.includes(p.id)) p.hidden = v; });
+    toast(v ? `ซ่อน ${ids.length} ภาพแล้ว` : `แสดง ${ids.length} ภาพแล้ว`); S.pick = new Set(); album();
+  } catch (e) { toast('บันทึกไม่สำเร็จ: ' + e.message); }
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]'); if (!b || !S.alb || !S.admin) return; const k = b.dataset.a;
+  if (k === 'aedit') { S.edit = !S.edit; S.pick = new Set(); S.df = S.dt = ''; album(); }
+  else if (!S.edit) return;
+  else if (k === 'asel') { const id = b.dataset.pid; S.pick.has(id) ? S.pick.delete(id) : S.pick.add(id); b.classList.toggle('on'); editStat(); }
+  else if (k === 'aall') { S.df = S.dt = ''; $('#df').value = $('#dt').value = ''; S.pick = new Set(S.alb.all.map(p => p.id)); syncPick(); }
+  else if (k === 'anone') { S.df = S.dt = ''; $('#df').value = $('#dt').value = ''; S.pick = new Set(); syncPick(); }
+  else if (k === 'ahide') setHidden(true);
+  else if (k === 'ashow') setHidden(false);
+});
+main.addEventListener('change', e => {
+  if (!S.edit || (e.target.id !== 'df' && e.target.id !== 'dt')) return;
+  S.df = $('#df').value; S.dt = $('#dt').value;
+  S.pick = new Set(S.df || S.dt ? S.alb.all.filter(p => { const d = pday(p); return d && (!S.df || d >= S.df) && (!S.dt || d <= S.dt); }).map(p => p.id) : []);
+  syncPick();
+});
 
 // ---------- ดูภาพเต็ม ----------
 async function lb(i) {
@@ -151,8 +277,16 @@ let tx = 0; $('#lb').addEventListener('touchstart', e => tx = e.touches[0].clien
 $('#lb').addEventListener('touchend', e => { const d = e.changedTouches[0].clientX - tx; if (Math.abs(d) > 50) lb(S.li + (d < 0 ? 1 : -1)); });
 
 // ---------- ค้นหาด้วยใบหน้า ----------
+const FACE_JS = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js';
+let faceLib;
+const loadFaceLib = () => window.faceapi ? Promise.resolve() : (faceLib ||= new Promise((ok, no) => {
+  const s = document.createElement('script'); s.src = FACE_JS; s.onload = ok;
+  s.onerror = () => { faceLib = null; no(new Error('โหลดตัวค้นหาใบหน้าไม่สำเร็จ ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่')); };
+  document.head.appendChild(s);
+}));
 async function loadModels() {
   if (S.models) return;
+  await loadFaceLib();
   await Promise.all([faceapi.nets.tinyFaceDetector.loadFromUri(MODELS), faceapi.nets.faceLandmark68Net.loadFromUri(MODELS), faceapi.nets.faceRecognitionNet.loadFromUri(MODELS)]);
   S.models = true;
 }
@@ -167,7 +301,7 @@ async function faceSearch(file) {
     if (!found.length) S.fv = { msg: 'ไม่พบใบหน้าในรูป ลองรูปที่เห็นหน้าชัดขึ้น' };
     else {
       const q = Array.from(found.sort((a, b) => b.detection.box.area - a.detection.box.area)[0].descriptor);
-      S.fv = { list: (await loadPhotos()).map(p => ({ p, d: Math.min(...(p.faces || []).map(f => dist(q, f.d)), 9) })).filter(x => x.d < THRESHOLD).sort((a, b) => a.d - b.d).map(x => x.p) };
+      S.fv = { list: (await loadPhotos()).filter(shown).map(p => ({ p, d: Math.min(...(p.faces || []).map(f => dist(q, f.d)), 9) })).filter(x => x.d < THRESHOLD).sort((a, b) => a.d - b.d).map(x => x.p) };
     }
   } catch (e) { S.fv = { msg: 'วิเคราะห์ไม่สำเร็จ: ' + e.message }; }
   if (location.hash === '#face') faceView();
@@ -195,12 +329,12 @@ async function faceStat() {
 }
 function list() {
   const q = S.q.trim(), L = S.acts.filter(a => ((a.year || '') + a.name).includes(q)).sort((a, b) => (b.year || '').localeCompare(a.year || '') || (b.date || '').localeCompare(a.date || ''));
-  $('#ls').innerHTML = L.map(a => `<button class="opt ${S.sel === a.id ? 'on' : ''}" data-a="pick" data-id="${a.id}"><span class="dot" style="background:hsl(${hue(a)} 40% 50%)"></span><b>${esc(a.name)}</b><small>${esc(a.year || '')} · ${a.count || 0} ภาพ</small></button>`).join('') || '<p class="mut">ไม่พบกิจกรรม ลองสร้างกิจกรรมใหม่</p>';
+  $('#ls').innerHTML = L.map(a => `<button class="opt ${S.sel === a.id ? 'on' : ''}" data-a="pick" data-id="${a.id}"><span class="dot" style="background:hsl(${hue(a)} 40% 50%)"></span><b>${esc(a.name)}</b><small>${esc(fmtR(a) || a.year || '')} · ${a.count || 0} ภาพ</small></button>`).join('') || '<p class="mut">ไม่พบกิจกรรม ลองสร้างกิจกรรมใหม่</p>';
   $('#nx1').disabled = !S.sel;
 }
 function s1() {
   $('#p').innerHTML = `<div class="row"><input id="sq" type="search" placeholder="ค้นหากิจกรรมหรือปี" aria-label="ค้นหากิจกรรม" value="${esc(S.q)}"><button class="btn line" data-a="new">＋ กิจกรรมใหม่</button></div>
-${S.nw ? `<div class="row" style="margin-top:10px"><input id="nt" placeholder="ชื่อกิจกรรม เช่น กีฬาสี"><input id="nd" type="date" aria-label="วันที่จัดกิจกรรม"><input id="ny" style="flex:0 1 110px" placeholder="ปี พ.ศ." aria-label="ปี พ.ศ." value="${new Date().getFullYear() + 543}"><button class="btn" data-a="mk">สร้างกิจกรรม</button></div>` : ''}
+${S.nw ? `<div class="row" style="margin-top:10px"><input id="nt" placeholder="ชื่อกิจกรรม เช่น กีฬาสี"><button type="button" class="btn line" id="cdb" data-a="cal">${S.cal.sel ? fmtR({ date: S.cal.sel, dateEnd: S.cal.end }) : 'เลือกวันที่'}</button><button class="btn" data-a="mk">สร้างกิจกรรม</button></div><div id="calw" class="cal ${S.cal.open ? '' : 'hide'}">${calHtml()}</div>` : ''}
 <div class="list" id="ls"></div><div class="foot"><span></span><button class="btn" id="nx1" data-a="to2">ถัดไป: เลือกรูป</button></div>`;
   list(); $('#sq').oninput = e => { S.q = e.target.value; list(); };
 }
@@ -257,22 +391,87 @@ async function run() {
   S.run = false; S.photos = null; try { await loadActs(); } catch {} s3();
 }
 
+const TM = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'], TD = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
+const ymd = (y, m, d) => `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+function calHtml() {   // ปฏิทินคลิกเลือกวัน: แตะวันเริ่ม แล้วแตะวันสิ้นสุดถ้ากิจกรรมมีหลายวัน (แสดงปี พ.ศ. เก็บเป็น ค.ศ. ภายใน)
+  const c = S.cal, n = new Date(c.y, c.m + 1, 0).getDate(), t = new Date(), now = ymd(t.getFullYear(), t.getMonth(), t.getDate());
+  let cells = '<i></i>'.repeat(new Date(c.y, c.m, 1).getDay());
+  for (let d = 1; d <= n; d++) { const v = ymd(c.y, c.m, d), k = v === c.sel || v === c.end ? 'on' : c.end && v > c.sel && v < c.end ? 'in' : v === now ? 'td' : ''; cells += `<button type="button" class="${k}" data-a="cd" data-v="${v}">${d}</button>`; }
+  const nb = (d, l, t2) => `<button type="button" class="btn line sm" data-a="cm" data-d="${d}" aria-label="${t2}">${l}</button>`;
+  const hint = !c.sel ? 'แตะวันที่จัดกิจกรรม' : !c.end ? 'วันเดียว: กด “ตกลง” · หลายวัน: แตะวันสุดท้าย' : 'เลือกช่วงแล้ว แตะวันใหม่เพื่อเริ่มเลือกอีกครั้ง';
+  return `<div class="cal-h">${nb(-12, '«', 'ปีก่อน')}${nb(-1, '‹', 'เดือนก่อน')}<b>${TM[c.m]} ${c.y + 543}</b>${nb(1, '›', 'เดือนถัดไป')}${nb(12, '»', 'ปีถัดไป')}</div><div class="cal-g">${TD.map(x => `<span>${x}</span>`).join('')}${cells}</div><div class="cal-f"><span class="mut">${hint}</span><button type="button" class="btn sm" data-a="cok"${c.sel ? '' : ' disabled'}>ตกลง</button></div>`;
+}
+const uAv = u => u.photo ? `<img src="${esc(u.photo)}" alt="" referrerpolicy="no-referrer">` : `<i>${esc((u.name || u.email || '?')[0])}</i>`;
+const uWhen = u => u.lastSeen ? u.lastSeen.toDate().toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+const uMatch = (u, q) => { q = q.trim().toLowerCase(); return !q || (u.name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q); };
+const uRow = (u, extra) => `<div class="ur">${uAv(u)}<span class="ut"><b>${esc(u.name || u.email)}</b><small class="mut">${esc(u.email)}${uWhen(u) ? ' · เข้าล่าสุด ' + uWhen(u) : ''}</small></span>${extra || ''}</div>`;
+async function settings() {
+  if (!S.admin) { main.innerHTML = hero('สำหรับเจ้าหน้าที่เท่านั้น', 'บัญชีนี้ไม่มีสิทธิ์เข้าหน้านี้', 1); return; }
+  main.innerHTML = hero('ตั้งค่า', 'ผู้ใช้งาน เจ้าหน้าที่ และบัญชี', 1) + '<div class="sk" style="aspect-ratio:3/1"></div>';
+  let us, st; try { [us, st] = await Promise.all([getDocs(collection(db, 'users')), getDocs(collection(db, 'staff'))]); } catch (e) { main.innerHTML += `<p class="err">โหลดไม่สำเร็จ: ${esc(e.message)}</p>`; return; }
+  if (location.hash !== '#settings') return;
+  const staff = new Map(); st.docs.forEach(d => staff.set(d.id, 0)); ADMINS.forEach(e => staff.set(e, 1));
+  S.sd = { staff, U: us.docs.map(d => d.data()).filter(u => u.email).sort((a, b) => (b.lastSeen?.seconds || 0) - (a.lastSeen?.seconds || 0)) };
+  S.stab = 'users'; S.us = S.ps = ''; settingsView();
+}
+const userList = () => { const { U, staff } = S.sd, L = U.filter(u => uMatch(u, S.us)); return L.map(u => uRow(u, staff.has(u.email) ? '<small class="tag">เจ้าหน้าที่</small>' : '')).join('') || '<p class="mut">ไม่พบผู้ใช้งาน</p>'; };
+const pickList = () => { const { U, staff } = S.sd, L = U.filter(u => !staff.has(u.email) && uMatch(u, S.ps)); return L.map(u => uRow(u, `<button class="btn sm" data-a="addstaff" data-id="${esc(u.email)}">ตั้งเป็นเจ้าหน้าที่</button>`)).join('') || `<p class="mut">${S.ps.trim() ? 'ไม่พบผู้ใช้งานที่ค้นหา' : 'ผู้ใช้งานทุกคนเป็นเจ้าหน้าที่แล้ว'}</p>`; };
+function settingsView() {
+  const { U, staff } = S.sd, tab = S.stab, byMail = new Map(U.map(u => [u.email, u]));
+  const tabs = [['users', `ผู้ใช้งาน (${U.length})`], ['staff', `เจ้าหน้าที่ (${staff.size})`]];
+  const pane = tab === 'users'
+    ? `<section class="panel"><b>ผู้ใช้งานทั้งหมด</b><div class="row" style="margin-top:12px"><input id="usq" type="search" placeholder="ค้นหาชื่อหรืออีเมล" aria-label="ค้นหาผู้ใช้งาน" value="${esc(S.us)}"></div><div class="ul scroll" id="ul">${userList()}</div></section>`
+    : `<section class="panel"><b>เจ้าหน้าที่ปัจจุบัน</b><p class="mut" style="margin:4px 0 0">สร้างกิจกรรม อัปโหลดภาพ ซ่อนภาพ และเข้าหน้าตั้งค่าได้</p><div class="ul">${[...staff].map(([e, m]) => uRow(byMail.get(e) || { email: e }, m ? '<small class="mut">ผู้ดูแลหลัก</small>' : `<button class="btn line sm" data-a="rmstaff" data-id="${esc(e)}">ลบ</button>`)).join('')}</div></section>`
+    + `<section class="panel"><b>เพิ่มเจ้าหน้าที่</b><p class="mut" style="margin:4px 0 0">เลือกจากรายชื่อผู้ใช้งานที่เคยเข้าสู่ระบบแล้ว</p><div class="row" style="margin-top:12px"><input id="psq" type="search" placeholder="ค้นหาชื่อหรืออีเมล" aria-label="ค้นหาผู้ใช้งาน" value="${esc(S.ps)}"></div><div class="ul scroll" id="pl">${pickList()}</div></section>`;
+  main.innerHTML = hero('ตั้งค่า', 'ผู้ใช้งาน เจ้าหน้าที่ และบัญชี', 1)
+    + `<div class="row" style="margin-bottom:20px"><div class="seg" role="tablist" aria-label="หมวดการตั้งค่า">${tabs.map(([k, t]) => `<button type="button" role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" data-a="stab" data-id="${k}">${t}</button>`).join('')}</div></div>` + pane
+    + `<section class="panel row"><span class="ut">บัญชีของคุณ<small class="mut">${esc(S.user.email)}</small></span><button class="btn line" data-a="logout">ออกจากระบบ</button></section>`;
+  const a = $('#usq'), b = $('#psq');
+  if (a) a.oninput = e => { S.us = e.target.value; $('#ul').innerHTML = userList(); };
+  if (b) b.oninput = e => { S.ps = e.target.value; $('#pl').innerHTML = pickList(); };
+}
 // ---------- คลิกทั้งหมด ----------
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]'); if (!b) return; const k = b.dataset.a, id = b.dataset.id;
   if (k === 'face') $('#file').click();
+  else if (k === 'sort') {
+    S.sort = id; b.parentElement.querySelectorAll('button').forEach(x => { const on = x.dataset.id === id; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+    const h = $('.hero p'); if (h) h.textContent = id === 'az' ? 'ภาพทั้งหมด เรียงตามตัวอักษร' : 'ภาพทั้งหมด เรียงจากล่าสุด';
+    grid($('#q') ? $('#q').value : '');
+  }
   else if (k === 'lb') lb(+b.dataset.i); else if (k === 'prev') lb(S.li - 1); else if (k === 'next') lb(S.li + 1);
   else if (k === 'lbx') $('#lb').classList.remove('on');
   else if (k === 'add') { S.sel = id; S.step = 2; S.files = []; go('manage'); }
-  else if (k === 'pick') { S.sel = id; list(); }
+  else if (k === 'pick') { S.sel = id; list(); boing($('#ls .opt.on')); }
   else if (k === 'new') { S.nw = !S.nw; s1(); }
   else if (k === 'mk') {
-    const t = $('#nt').value.trim(), d = $('#nd').value, y = d ? String(+d.slice(0, 4) + 543) : $('#ny').value.trim();
-    if (!t || !/^\d{4}$/.test(y)) return toast('กรอกชื่อกิจกรรมและปี (4 หลัก) ก่อน');
+    const t = $('#nt').value.trim(), d = S.cal.sel, de = S.cal.end || null, y = d ? String(+d.slice(0, 4) + 543) : '';
+    if (!t || !d) return toast('ใส่ชื่อกิจกรรมและเลือกวันที่ในปฏิทินก่อน');
     b.disabled = true;
-    try { const r = (await call('createActivity')({ year: y, title: t, date: d })).data; await loadActs(); S.sel = r.id; S.nw = false; S.q = ''; s1(); toast('สร้างกิจกรรมแล้ว และเลือกไว้ให้เรียบร้อย'); }
+    try { const r = (await call('createActivity')({ year: y, title: t, date: d, dateEnd: de })).data; await loadActs(); S.sel = r.id; S.nw = false; S.q = ''; S.cal.sel = S.cal.end = ''; S.cal.open = false; s1(); toast('สร้างกิจกรรมแล้ว และเลือกไว้ให้เรียบร้อย'); }
     catch (er) { b.disabled = false; toast(er.message); }
   }
+  else if (k === 'cal') { S.cal.open = !S.cal.open; $('#calw').classList.toggle('hide', !S.cal.open); }
+  else if (k === 'cm') { const c = S.cal, d = new Date(c.y, c.m + +b.dataset.d, 1); c.y = d.getFullYear(); c.m = d.getMonth(); $('#calw').innerHTML = calHtml(); }
+  else if (k === 'cd') {
+    const c = S.cal, v = b.dataset.v;
+    if (!c.sel || c.end) { c.sel = v; c.end = ''; }                       // เริ่มเลือกใหม่
+    else if (v > c.sel) { c.end = v; c.open = false; }                    // วันสิ้นสุด -> ปิดปฏิทิน
+    else if (v < c.sel) { c.end = c.sel; c.sel = v; c.open = false; }     // แตะวันก่อนหน้า สลับให้อัตโนมัติ
+    else c.open = false;                                                  // แตะวันเดิมซ้ำ = กิจกรรมวันเดียว
+    $('#cdb').textContent = fmtR({ date: c.sel, dateEnd: c.end }); $('#calw').classList.toggle('hide', !c.open); $('#calw').innerHTML = calHtml(); boing($(`#calw [data-v="${v}"]`));
+  }
+  else if (k === 'cok') { S.cal.open = false; $('#calw').classList.add('hide'); }
+  else if (k === 'logout') signOut(auth);
+  else if (k === 'stab') { S.stab = id; settingsView(); boing(main.querySelector('.seg .on')); }
+  else if (k === 'addstaff') {
+    const m = String(id || '').toLowerCase(), u = S.sd?.U.find(x => x.email === m);
+    if (!u || (DOMAIN && !m.endsWith('@' + DOMAIN))) return toast('เลือกจากรายชื่อผู้ใช้งาน');
+    if (!confirm(`ตั้ง ${u.name || m} เป็นเจ้าหน้าที่ ?\n(สร้างกิจกรรม อัปโหลดภาพ และซ่อนภาพได้)`)) return;
+    b.disabled = true;
+    try { await setDoc(doc(db, 'staff', m), { by: S.user.email, at: serverTimestamp() }); S.sd.staff.set(m, 0); toast('ตั้งเป็นเจ้าหน้าที่แล้ว'); settingsView(); } catch (er) { b.disabled = false; toast(er.message); }
+  }
+  else if (k === 'rmstaff') { if (!confirm('ลบสิทธิ์เจ้าหน้าที่ ' + id + ' ?')) return; try { await deleteDoc(doc(db, 'staff', id)); S.sd.staff.delete(id); toast('ลบแล้ว'); settingsView(); } catch (er) { toast(er.message); } }
   else if (k === 'to1') { e.preventDefault(); S.step = 1; manage(); }
   else if (k === 'to2') { S.step = 2; manage(); }
   else if (k === 'to3') { S.step = 3; manage(); run(); }

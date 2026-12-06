@@ -1,8 +1,40 @@
 {
   "hosting": {
     "public": "public",
-    "rewrites": [{ "source": "/api/image", "function": { "functionId": "image", "region": "asia-southeast1" } }]
+    "rewrites": [
+      {
+        "source": "/api/image",
+        "function": {
+          "functionId": "image",
+          "region": "asia-southeast1"
+        }
+      }
+    ],
+    "headers": [
+      {
+        "source": "**/*.@(html|js|css|json)",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "/sw.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, max-age=0"
+          }
+        ]
+      }
+    ]
   },
-  "functions": { "source": "functions" },
-  "firestore": { "rules": "firestore.rules" }
+  "functions": {
+    "source": "functions"
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  }
 }
