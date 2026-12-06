@@ -322,3 +322,13 @@ a,button,.card,.opt,.roll,.drop{touch-action:manipulation}
 .pgm-b{width:min(520px,100%);max-height:min(86dvh,640px);display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--line);border-radius:22px;padding:clamp(16px,3vw,24px)}
 .pgm-b h3{margin:0 0 2px;font:500 20px Prompt,Inter,sans-serif}.pgm-b>p{margin:0 0 12px;font-size:13px}
 .pgm-b .ul{flex:1;min-height:120px}
+
+/* ===== v12 · เมนูช่างภาพ: การ์ดใหญ่ รูปโปรไฟล์ + ชื่อ ===== */
+.pg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:clamp(12px,2vw,20px);padding-bottom:24px}
+.pg-card{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding:clamp(24px,4vw,36px) 18px clamp(22px,3.5vw,30px);background:var(--card);border-radius:30px;color:var(--fg);text-decoration:none;transition:transform .5s var(--spring2),box-shadow .3s,background-color .2s}
+.pg-card img,.pg-card i{width:clamp(112px,16vw,148px);height:clamp(112px,16vw,148px);border-radius:50%;object-fit:cover;background:var(--line);display:grid;place-items:center;font:500 clamp(44px,6vw,60px) Prompt,Inter,sans-serif;font-style:normal;margin-bottom:12px;box-shadow:0 0 0 4px var(--bg),0 0 0 6px var(--ac)}
+.pg-card h3{margin:0;font:500 clamp(18px,2vw,22px)/1.35 Prompt,Inter,sans-serif;overflow-wrap:anywhere;text-wrap:balance}
+.pg-card p{margin:0;font-size:13px;color:var(--mut)}
+@media(hover:hover){.pg-card:hover{transform:translateY(-4px);box-shadow:0 14px 34px rgba(0,0,0,.18)}}
+.pg-card:active{transform:scale(.97);transition-duration:.1s}
+@media(max-width:700px){.pg-grid{grid-template-columns:1fr 1fr;gap:10px}.pg-card{border-radius:24px;padding:22px 10px 20px}.pg-card img,.pg-card i{width:96px;height:96px;font-size:38px}.pg-card h3{font-size:16px}}

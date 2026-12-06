@@ -69,7 +69,7 @@ onAuthStateChanged(auth, async u => {
   S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.photos = null;
   if (u && !S.admin) { try { S.admin = (await getDoc(doc(db, 'staff', u.email))).exists(); } catch {} }
   if (u) setDoc(doc(db, 'users', u.uid), { email: u.email, name: u.displayName || '', photo: u.photoURL || '', lastSeen: serverTimestamp() }, { merge: true }).catch(() => {});
-  ['#homeBtn', '#actBtn'].forEach(i => $(i).classList.toggle('hide', !u)); ['#adm', '#set'].forEach(i => $(i).classList.toggle('hide', !S.admin)); $('#out').classList.toggle('hide', !u || S.admin);
+  ['#homeBtn', '#actBtn', '#pgBtn'].forEach(i => $(i).classList.toggle('hide', !u)); ['#adm', '#set'].forEach(i => $(i).classList.toggle('hide', !S.admin)); $('#out').classList.toggle('hide', !u || S.admin);
   if (!u) return landing();
   main.innerHTML = '<div class="grid acts" style="margin-top:48px">' + '<div class="sk"></div>'.repeat(6) + '</div>';
   try { await loadActs(); } catch (e) { main.innerHTML = `<p class="c err">โหลดข้อมูลไม่สำเร็จ: ${esc(e.message)}</p>`; return; }
@@ -95,7 +95,7 @@ function pillPlace(anim) {
 if (window.ResizeObserver) new ResizeObserver(() => pillPlace(false)).observe(nav);
 const subPg = h => h.startsWith('act-') || h.startsWith('pg-') || h === 'face';   // หน้าย่อยที่ให้เมนู "กิจกรรม" ค้างไว้
 function setNav() {
-  const h = location.hash.slice(1) || 'home', r = subPg(h) ? 'activities' : h;
+  const h = location.hash.slice(1) || 'home', r = h.startsWith('pg-') ? 'photographers' : subPg(h) ? 'activities' : h;
   nav.querySelectorAll('.nav-item[data-r]').forEach(b => b.classList.toggle('on', b.dataset.r === r));
   pillPlace(true);
 }
@@ -109,7 +109,7 @@ function route() {
 function draw() {
   const h = location.hash.slice(1) || 'home'; scrollTo(0, 0);
   if (!S.user) return landing();
-  return h === 'manage' ? manage() : h === 'settings' ? settings() : h === 'activities' ? activities() : h === 'face' ? faceView() : h.startsWith('act-') ? act(h.slice(4)) : h.startsWith('pg-') ? photographer(h.slice(3)) : home();
+  return h === 'manage' ? manage() : h === 'settings' ? settings() : h === 'activities' ? activities() : h === 'photographers' ? photographers() : h === 'face' ? faceView() : h.startsWith('act-') ? act(h.slice(4)) : h.startsWith('pg-') ? photographer(h.slice(3)) : home();
 }
 addEventListener('hashchange', route);
 
@@ -265,12 +265,25 @@ main.addEventListener('change', e => {
 });
 
 // ---------- ช่างภาพ: หน้ารวมอัลบั้มของช่างภาพคนหนึ่ง + หน้าต่างเลือกช่างภาพของกิจกรรม ----------
+// รายชื่อช่างภาพทั้งหมด (รวมจากช่างภาพที่ระบุไว้ในแต่ละกิจกรรม) เป็นการ์ดใหญ่ รูปโปรไฟล์ + ชื่อ
+function photographers() {
+  const m = new Map();
+  S.acts.forEach(a => (a.photographers || []).forEach(x => {
+    if (!x.email) return;
+    const r = m.get(x.email) || { ...x, albums: 0, photos: 0 };
+    if (!r.photo && x.photo) r.photo = x.photo;
+    r.albums++; r.photos += a.count || 0; m.set(x.email, r);
+  }));
+  const L = [...m.values()].sort((a, b) => b.albums - a.albums || (a.name || a.email).localeCompare(b.name || b.email, 'th'));
+  main.innerHTML = hero('ช่างภาพ', L.length ? `${L.length} คน · เลือกเพื่อดูอัลบั้มทั้งหมดที่ช่างภาพถ่าย` : 'ยังไม่มีช่างภาพ', 1)
+    + (L.length ? `<div class="pg-grid">${L.map(u => `<a class="pg-card" href="#pg-${encodeURIComponent(u.email)}">${uAv(u)}<h3>${esc(u.name || u.email.split('@')[0])}</h3><p>${u.albums} อัลบั้ม · ${u.photos} ภาพ</p></a>`).join('')}</div>` : '<p class="mut c">ยังไม่มีการระบุช่างภาพในอัลบั้มใด ๆ</p>');
+}
 function photographer(raw) {
   let email = raw; try { email = decodeURIComponent(raw); } catch {}
   const L = S.acts.filter(a => (a.photographers || []).some(x => x.email === email)).sort(byNew);
   const p = L.flatMap(a => a.photographers).find(x => x.email === email) || { email, name: email.split('@')[0] };
   const n = L.reduce((t, a) => t + (a.count || 0), 0);
-  main.innerHTML = bar() + `<section class="hero s pgh">${uAv(p)}<div><h2>${esc(p.name || p.email)}</h2><p>ช่างภาพ · ${L.length} อัลบั้ม · ${n} ภาพ</p></div></section>`
+  main.innerHTML = `<div class="bar"><a class="btn line" href="#photographers">← ช่างภาพทั้งหมด</a></div><section class="hero s pgh">${uAv(p)}<div><h2>${esc(p.name || p.email)}</h2><p>ช่างภาพ · ${L.length} อัลบั้ม · ${n} ภาพ</p></div></section>`
     + (L.length ? monthGroups(L) : '<p class="mut c">ยังไม่มีอัลบั้มของช่างภาพคนนี้</p>');
   watch();
 }
