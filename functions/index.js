@@ -239,6 +239,8 @@ exports.deleteActivity = onCall({ region: REGION, timeoutSeconds: 300 }, wrap(as
   }
   const ps = (await db.collection('photos').where('activityId', '==', id).select().get()).docs;
   for (let i = 0; i < ps.length; i += 400) { const batch = db.batch(); ps.slice(i, i + 400).forEach(x => batch.delete(x.ref)); await batch.commit(); }
+  const fx = (await db.collection('faceidx').where('act', '==', id).select().get()).docs;   // ดัชนีใบหน้าของอัลบั้มนี้
+  for (let i = 0; i < fx.length; i += 400) { const batch = db.batch(); fx.slice(i, i + 400).forEach(x => batch.delete(x.ref)); await batch.commit(); }
   await ref.delete();
   return { id, photos: ps.length };
 }));

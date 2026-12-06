@@ -19,6 +19,8 @@ service cloud.firestore {
     }
 
     match /activities/{id} { allow read: if member(); allow write: if false; }
+    // ดัชนีใบหน้ารายกิจกรรม (ข้อมูลชีวภาพ): อ่านได้เฉพาะสมาชิกโดเมน เขียนได้เฉพาะแอดมิน/เจ้าหน้าที่
+    match /faceidx/{id} { allow read: if member(); allow write: if admin() || isStaff(); }
     match /photos/{id} { allow read: if member(); allow update: if admin() || staff(); allow create, delete: if false; }
 
     // ผู้ใช้ที่เคยล็อกอิน: เขียนได้เฉพาะเอกสารของตัวเอง (อีเมลต้องตรงกับบัญชีจริง) อ่านได้เฉพาะแอดมิน/เจ้าหน้าที่

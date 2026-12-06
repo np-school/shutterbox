@@ -1,6 +1,6 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
-import { getFirestore, collection, getDocs, getDoc, setDoc, deleteDoc, serverTimestamp, doc, updateDoc, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+import { getFirestore, collection, getDocs, getDoc, setDoc, deleteDoc, serverTimestamp, doc, updateDoc, writeBatch, query, where, orderBy, Timestamp, deleteField, documentId } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-functions.js';
 
 const firebaseConfig = {
@@ -105,11 +105,11 @@ if ('serviceWorker' in navigator) {
 
 // ---------- เข้าสู่ระบบ ----------
 const outBtn = $('#out'); if (outBtn) outBtn.onclick = () => signOut(auth);
-$('#file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) faceSearch(f); };
+$('#file').onchange = $('#cam').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) faceSearch(f); };
 
 onAuthStateChanged(auth, async u => {
   if (u && DOMAIN && !u.email.endsWith('@' + DOMAIN)) { main.innerHTML = '<p class="c">ต้องใช้บัญชีโรงเรียน</p>'; return signOut(auth); }
-  S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.photos = null;
+  S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.ph = new Map(); S.fv = null; if (!u) { faceClear(); S.me = false; } else meRefresh();
   if (u && !S.admin) { try { S.admin = (await getDoc(doc(db, 'staff', u.email))).exists(); } catch {} }
   if (u) setDoc(doc(db, 'users', u.uid), { email: u.email, name: u.displayName || '', photo: u.photoURL || '', lastSeen: serverTimestamp() }, { merge: true }).catch(() => {});
   ['#homeBtn', '#actBtn', '#pgBtn'].forEach(i => $(i).classList.toggle('hide', !u)); ['#adm', '#set'].forEach(i => $(i).classList.toggle('hide', !S.admin)); $('#out').classList.toggle('hide', !u || S.admin);
@@ -127,7 +127,8 @@ const loadActs = async () => {
   const [a, p] = await Promise.all([getDocs(collection(db, 'activities')), getDocs(collection(db, 'profiles')).catch(() => null)]);   // profiles อ่านไม่ได้ (ยังไม่ deploy rules) ก็ข้ามไป ไม่ให้แอปล้ม
   S.acts = a.docs.map(d => ({ id: d.id, ...d.data() })); if (p) S.prof = new Map(p.docs.map(d => [d.id, d.data()]));
 };
-const loadPhotos = async () => { if (!S.photos) S.photos = (await getDocs(collection(db, 'photos'))).docs.map(d => ({ id: d.id, ...d.data() })); return S.photos; };
+// โหลดภาพรายอัลบั้ม (ไม่โหลดทั้งคลัง) — อ่านเฉพาะภาพของกิจกรรมที่เปิด และจำไว้ตลอดเซสชัน
+const loadAlbum = async (id, force) => { const M = (S.ph ||= new Map()); if (force || !M.has(id)) M.set(id, (await getDocs(query(collection(db, 'photos'), where('activityId', '==', id)))).docs.map(d => ({ id: d.id, ...d.data() }))); return M.get(id); };
 
 // ---------- เปลี่ยนหน้า (View Transitions ถ้าเบราว์เซอร์รองรับ) ----------
 // ---------- เมนู: แถบเลื่อน + เปลี่ยนหน้า ----------
@@ -227,6 +228,7 @@ const watch = () => main.querySelectorAll('img[data-id]:not([src])').forEach(i =
 const MF = ['', 'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
 const WD = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'], WDS = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
 const PIC = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M4 16l4.5-4.5 3.5 3.5 2.5-2.5L20 17"/><circle cx="15.5" cy="8.8" r="1.2"/></svg>';
+const faceBtn = () => `<button class="fbtn" data-a="face"><span class="fb-i">${FACE}</span><span class="fb-t"><b>ค้นหาภาพของฉัน</b><small>ด้วยใบหน้า</small></span></button>`;
 const FACE = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="11" r="3"/><path d="M7 17c.8-2 2.7-3 5-3s4.2 1 5 3"/></svg>';
 const rng = a => !!(a.date && a.dateEnd && a.dateEnd > a.date);
 const dow = iso => new Date(iso + 'T00:00:00').getDay();
@@ -293,7 +295,7 @@ function home() {
   const L = [...S.acts].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.name || '').localeCompare(b.name || '', 'th'));
   if (!L.length) { main.innerHTML = '<p class="mut c" style="margin-top:96px">ยังไม่มีกิจกรรม</p>'; return; }
   const f = L[0], P = pgList().slice(0, 16), Y = lastYears();
-  main.innerHTML = `<section class="c-intro"><div><h1>ภาพแห่งความทรงจำ</h1><p>${L.length} กิจกรรม${f.date ? ' · อัปเดตล่าสุด ' + esc(fmtR(f)) : ''}</p></div><button class="btn line" data-a="face">${FACE}ค้นหาภาพของฉันด้วยใบหน้า</button></section>`
+  main.innerHTML = `<section class="c-intro"><div><h1>ภาพแห่งความทรงจำ</h1><p>${L.length} กิจกรรม${f.date ? ' · อัปเดตล่าสุด ' + esc(fmtR(f)) : ''}</p></div>${faceBtn()}</section>`
     + sec('อัลบั้มใหม่', '#activities', `<div class="pol-wall">${polList(L.slice(0, 8))}</div>`)
     + (P.length ? sec('ช่างภาพ', '#photographers', `<div class="hrow pgr">${P.map(u => `<a href="#pg-${encodeURIComponent(u.email)}">${uAv(u)}<b>${esc(u.name || u.email.split('@')[0])}</b><small>${u.albums} อัลบั้ม</small></a>`).join('')}</div>`) : '')
     + (Y.length ? sec('วันนี้เมื่อปีก่อน', '', `<div class="ty-list">${Y.map(({ a, n }) => `<a class="ty" href="#act-${a.id}"><span class="pw">${a.coverId ? lazy(a.coverId) : '<span class="ph"></span>'}</span><span class="ty-t"><small>${n} ปีที่แล้ว</small><b>${esc(a.name)}</b><i>${esc(fmtR(a))} · ${a.count || 0} ภาพ</i></span></a>`).join('')}</div>`) : '')
@@ -305,34 +307,27 @@ const SORTS = [['new', 'ล่าสุดก่อน'], ['az', 'ตามต�
 function activities() {
   S.sort = 'new';   // เปิดแท็บนี้ทุกครั้งให้เรียงวันที่ล่าสุดขึ้นก่อนเสมอ
   main.innerHTML = hero('กิจกรรม', 'ภาพทั้งหมด เรียงจากล่าสุด', 1)
-    + '<div class="row" style="margin-bottom:16px"><button class="btn" data-a="face">ค้นหาภาพของฉันด้วยใบหน้า</button><input id="q" type="search" placeholder="ค้นหากิจกรรมหรือภาพ" aria-label="ค้นหา"></div>'
+    + '<div class="row" style="margin-bottom:16px"><input id="q" type="search" placeholder="ค้นหากิจกรรม วันที่ หรือช่างภาพ" aria-label="ค้นหา">' + faceBtn() + '</div>'
     + `<div class="row sortbar" style="margin-bottom:28px"><span class="mut">เรียงลำดับ</span><div class="seg" role="group" aria-label="เรียงลำดับอัลบั้ม">${SORTS.map(([k, t]) => `<button type="button" class="${S.sort === k ? 'on' : ''}" aria-pressed="${S.sort === k}" data-a="sort" data-id="${k}">${t}</button>`).join('')}</div></div><div id="g"></div>`;
   grid(''); pills(); $('#q').oninput = debounce(() => { const q = $('#q'); if (q) grid(q.value); });
-}
-async function photoHits(q) {
-  const k = S.gk = (S.gk || 0) + 1, ql = q.toLowerCase();
-  const P = (await loadPhotos()).filter(shown).filter(p => (p.name || '').toLowerCase().includes(ql)).slice(0, 60);
-  if (k !== S.gk || !$('#g')) return;
-  S.list = P;
-  if (P.length) { $('#g').insertAdjacentHTML('beforeend', `<section class="yr"><h3>ภาพ</h3>${photos(P)}</section>`); watch(); }
 }
 const byNew = (a, b) => (b.date || '').localeCompare(a.date || '') || (a.name || '').localeCompare(b.name || '', 'th');
 const byAz = (a, b) => (a.name || '').localeCompare(b.name || '', 'th') || (b.date || '').localeCompare(a.date || '');
 function grid(q) {
-  q = q.trim(); S.gk = (S.gk || 0) + 1; const ql = q.toLowerCase(), L = S.acts.filter(a => !q || (a.name || '').toLowerCase().includes(ql) || (a.date || '').includes(q) || (a.dateEnd || '').includes(q) || fmtR(a).includes(q));
+  q = q.trim(); S.gk = (S.gk || 0) + 1; const ql = q.toLowerCase(), L = S.acts.filter(a => !q || (a.name || '').toLowerCase().includes(ql) || (a.date || '').includes(q) || (a.dateEnd || '').includes(q) || fmtR(a).includes(q) || (a.photographers || []).some(x => (x.name || x.email || '').toLowerCase().includes(ql)));
   $('#g').innerHTML = !L.length ? '<p class="mut c">ไม่พบกิจกรรม</p>'
     : S.sort === 'az' ? actList([...L].sort(byAz))   // เรียงตามตัวอักษร: รวมเป็นรายการเดียว
     : monthGroups([...L].sort(byNew));               // ค่าเริ่มต้น: เดือนล่าสุดก่อน และวันที่ล่าสุดก่อนในแต่ละเดือน
-  watch(); if (q) photoHits(q);
+  watch();
 }
 const photos = list => list.length ? '<div class="grid">' + list.map((p, i) => `<div class="card" data-a="lb" data-i="${i}">${lazy(p.id)}</div>`).join('') + '</div>' : '<p class="mut c">ไม่พบภาพ</p>';
-const albumPhotos = id => S.photos.filter(p => p.activityId === id).sort((x, y) => (x.createdTime || '').localeCompare(y.createdTime || '') || (x.name || '').localeCompare(y.name || ''));
+const albumPhotos = id => (S.ph.get(id) || []).slice().sort((x, y) => (x.createdTime || '').localeCompare(y.createdTime || '') || (x.name || '').localeCompare(y.name || ''));
 async function act(raw) {
   const [id, day = ''] = raw.split('~'), a = S.acts.find(x => x.id === id); if (!a) return go('home');   // #act-ID หรือ #act-ID~2026-11-04 (เฉพาะวันนั้น)
   S.edit = false; S.pick = new Set(); S.df = S.dt = '';
-  if (S.photos) { S.alb = { a, all: albumPhotos(id), day }; return album(); }   // มีข้อมูลในเครื่องแล้ว: วาดครั้งเดียวทันที ไม่ผ่านหน้า "กำลังโหลด"
+  if (S.ph?.has(id)) { S.alb = { a, all: albumPhotos(id), day }; return album(); }   // มีข้อมูลในเครื่องแล้ว: วาดครั้งเดียวทันที ไม่ผ่านหน้า "กำลังโหลด"
   main.innerHTML = bar() + hero(esc(a.name), [fmtR(a), 'กำลังโหลดภาพ...'].filter(Boolean).join(' · '), 1) + '<div class="grid">' + '<div class="sk"></div>'.repeat(12) + '</div>';
-  await loadPhotos();
+  try { await loadAlbum(id); } catch (e) { main.innerHTML = `<p class="c err">โหลดภาพไม่สำเร็จ: ${esc(e.message)}</p>`; return; }
   if (location.hash !== '#act-' + raw) return;
   S.alb = { a, all: albumPhotos(id), day }; album(true);
 }
@@ -354,7 +349,7 @@ function album(fresh) {
   pills(); watch(); editStat(); if (fresh) fadeMain('fade');
 }
 function albumSwap(h) {   // v25: กดแท็บวัน = แถบสีเลื่อนไปที่แท็บใหม่ + เปลี่ยนเฉพาะภาพกับตัวเลขใต้ชื่อ (ส่วนหัว/ช่างภาพ/แท็บอยู่กับที่ ไม่กระพริบ)
-  if (!h.startsWith('act-') || !S.alb || S.edit || !S.photos) return false;
+  if (!h.startsWith('act-') || !S.alb || S.edit || !S.ph?.has(S.alb.a.id)) return false;
   const [id, day = ''] = h.slice(4).split('~'), { a, all } = S.alb, bar = main.querySelector('.dtabs'), body = $('#abody');
   if (id !== a.id || !bar || !body) return false;
   const links = [...bar.querySelectorAll(':scope>a')], to = links.findIndex(x => x.getAttribute('href') === '#act-' + a.id + (day ? '~' + day : '')), from = links.findIndex(x => x.classList.contains('on'));
@@ -462,7 +457,7 @@ async function savePG(b) {
     if (location.hash.startsWith('#act-') && S.alb) album(); else if (location.hash === '#manage' && S.step === 2 && S.sel === v.id) s2();
   } catch (er) { b.disabled = false; toast(er.message); }
 }
-addEventListener('keydown', e => { if (e.key === 'Escape') closePG(); });
+addEventListener('keydown', e => { if (e.key === 'Escape') { closePG(); faceSheetClose(); } });
 
 // ---------- ดูภาพเต็ม ----------
 async function lb(i, dir = 0) {
@@ -511,22 +506,159 @@ async function loadModels() {
 const detect = el => faceapi.detectAllFaces(el, new faceapi.TinyFaceDetectorOptions({ inputSize: 512 })).withFaceLandmarks().withFaceDescriptors();
 const dist = (a, b) => Math.sqrt(a.reduce((s, v, i) => s + (v - b[i]) ** 2, 0));
 const descs = found => found.map(x => ({ d: Array.from(x.descriptor).map(v => +v.toFixed(4)) }));
+// ---------- ดัชนีใบหน้า (รายกิจกรรม · เก็บแบบ 8-bit ในคอลเลกชัน faceidx · แคชไว้ใน IndexedDB) ----------
+const FX = 'faceidx', FQ = 254, FACE_MAYBE = 0.58, FMAX_FACES = 3000, FMAX_PHOTOS = 600, FPAGE = 60;
+// <pure>
+const q8 = d => { const o = new Int8Array(128); for (let i = 0; i < 128; i++) o[i] = Math.round(Math.max(-0.5, Math.min(0.5, d[i])) * FQ); return o; };
+const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+function packParts(act, list) {   // list: [{id, faces:[Int8Array]}] -> เอกสารย่อยไม่เกิน ~FMAX_FACES ใบหน้า (ราว 0.5 MB) ต่อเอกสาร
+  const parts = []; let cur = null;
+  for (const e of list) {
+    if (!cur || cur.ids.length >= FMAX_PHOTOS || (cur.ids.length && cur.fp.length + e.faces.length > FMAX_FACES)) { cur = { ids: [], fp: [], f: [] }; parts.push(cur); }
+    e.faces.forEach(f => { cur.fp.push(cur.ids.length); cur.f.push(f); });
+    cur.ids.push(e.id);
+  }
+  return parts.map((p, k) => { const u = new Int8Array(p.f.length * 128); p.f.forEach((f, i) => u.set(f, i * 128)); return { id: `${act}_${k}`, data: { v: 1, act, ids: p.ids, fp: p.fp, fd: b64(new Uint8Array(u.buffer)) } }; });
+}
+function partEntries(d) {   // เอกสารย่อย -> Map(photoId -> [Int8Array])
+  const u = new Int8Array(d.fd ? unb64(d.fd).buffer : 0), m = new Map((d.ids || []).map(id => [id, []]));
+  (d.fp || []).forEach((pi, i) => m.get(d.ids[pi]).push(u.slice(i * 128, i * 128 + 128)));
+  return m;
+}
+function faceMatch(q, year) {   // คืน [{id, d}] เรียงใกล้ -> ไกล (ค่าต่ำสุดต่อภาพ) เฉพาะที่ d <= FACE_MAYBE
+  const A = new Map(S.acts.map(a => [a.id, a])), lim = FACE_MAYBE * FACE_MAYBE, best = new Map();
+  for (const p of S.fx.parts.values()) {
+    const a = A.get(p.act); if (!a || (year && String(a.year) !== String(year))) continue;
+    for (let i = 0, n = p.fp.length; i < n; i++) {
+      let s = 0; const o = i * 128;
+      for (let j = 0; j < 128 && s <= lim; j++) { const v = q[j] - p.u[o + j] / FQ; s += v * v; }
+      if (s <= lim) { const id = p.ids[p.fp[i]], d = Math.sqrt(s); if (!(best.get(id) <= d)) best.set(id, d); }
+    }
+  }
+  return [...best].map(([id, d]) => ({ id, d })).sort((x, y) => x.d - y.d);
+}
+// </pure>
+const idb = () => (S.fdb ||= new Promise((ok, no) => { try { const r = indexedDB.open('sbx-face', 2); r.onupgradeneeded = () => { ['parts', 'meta', 'me'].forEach(n => r.result.objectStoreNames.contains(n) || r.result.createObjectStore(n)); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); } catch (e) { no(e); } }));
+const idbTx = async (store, mode, fn) => { const d = await idb(); return new Promise((ok, no) => { const t = d.transaction(store, mode), r = fn(t.objectStore(store)); t.oncomplete = () => ok(r && r.result); t.onerror = t.onabort = () => no(t.error); }); };
+function faceClear() {   // ออกจากระบบ: ล้างแคชใบหน้าในเครื่อง (เครื่องที่หลายคนใช้ร่วมกัน)
+  S.fx = null; const p = S.fdb; S.fdb = null;
+  Promise.resolve(p).then(d => d && d.close(), () => {}).finally(() => { try { indexedDB.deleteDatabase('sbx-face'); } catch {} });
+}
+// ---------- ใบหน้าที่จำไว้ในเครื่อง (เก็บเฉพาะเวกเตอร์ 128 ค่า ไม่เก็บรูป · ผูกกับอีเมล · อยู่ใน DB เดียวกับแคช จึงถูกล้างตอนออกจากระบบ) ----------
+const meGet = async () => { try { const m = await idbTx('me', 'readonly', s => s.get('me')); return m && S.user && m.email === S.user.email && Array.isArray(m.d) && m.d.length === 128 ? m.d : null; } catch { return null; } };
+const mePut = d => idbTx('me', 'readwrite', s => s.put({ email: S.user.email, d: Array.from(d).map(v => +v.toFixed(4)), t: Date.now() }, 'me'));
+const meDel = () => idbTx('me', 'readwrite', s => s.delete('me'));
+const meRefresh = async () => { S.me = !!(await meGet()); };
+const isTouch = () => matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad/i.test(navigator.userAgent);
+function faceSheetClose() { const s = $('#fs'); if (s) s.classList.remove('on'); }
+function faceSheet() {   // เลือกวิธีค้นหา: ใบหน้าที่จำไว้ · ถ่ายรูปเดี๋ยวนี้ (มือถือ) · เลือกรูปจากเครื่อง
+  let s = $('#fs'); if (!s) { s = document.createElement('div'); s.id = 'fs'; s.dataset.a = 'fsx'; s.setAttribute('role', 'dialog'); s.setAttribute('aria-modal', 'true'); s.setAttribute('aria-label', 'ค้นหาด้วยใบหน้า'); document.body.appendChild(s); }
+  s.innerHTML = '<div class="fs-b"><b>ค้นหาภาพของฉันด้วยใบหน้า</b><p class="mut">รูปที่ใช้ค้นไม่ถูกส่งขึ้นเซิร์ฟเวอร์ วิเคราะห์ในเครื่องนี้เท่านั้น</p>'
+    + (S.me ? '<button class="btn" data-a="fsaved">ค้นด้วยใบหน้าที่จำไว้</button>' : '')
+    + (isTouch() ? `<button class="btn${S.me ? ' line' : ''}" data-a="fcam">ถ่ายรูปเดี๋ยวนี้</button>` : '')
+    + `<button class="btn${S.me || isTouch() ? ' line' : ''}" data-a="ffile">เลือกรูปจากเครื่อง</button>`
+    + (S.me ? '<button class="btn line sm" data-a="fforget">ลบใบหน้าที่จำไว้</button>' : '')
+    + '<button class="btn line sm" data-a="fsx">ปิด</button></div>';
+  requestAnimationFrame(() => { s.classList.add('on'); const f = s.querySelector('.btn'); if (f) f.focus({ preventScroll: true }); });
+}
+// ซิงก์เฉพาะส่วนที่เปลี่ยน: โหลดแคช แล้วอ่านเฉพาะเอกสารที่ upd ใหม่กว่าที่เคยเห็น (ครั้งแรกอ่านทั้งหมด หลังจากนั้นแทบไม่เสีย reads)
+async function faceSync() {
+  const fx = (S.fx ||= { parts: new Map(), since: [0, 0], at: 0, loaded: false });
+  if (!fx.loaded) {
+    fx.loaded = true;
+    try { const all = await idbTx('parts', 'readonly', s => s.getAll()), m = await idbTx('meta', 'readonly', s => s.get('since')); (all || []).forEach(p => fx.parts.set(p.id, p)); if (m) fx.since = m; } catch (e) { console.warn(e); }
+  }
+  if (Date.now() - fx.at < 20000) return fx;
+  const snap = await getDocs(query(collection(db, FX), where('upd', '>', new Timestamp(fx.since[0], fx.since[1])), orderBy('upd'))), put = [];
+  snap.docs.forEach(d => {
+    const x = d.data(), p = { id: d.id, act: x.act, ids: x.ids || [], fp: x.fp || [], u: x.fd ? new Int8Array(unb64(x.fd).buffer) : new Int8Array(0) };
+    fx.parts.set(p.id, p); put.push(p);
+    const s = x.upd.seconds, n = x.upd.nanoseconds; if (s > fx.since[0] || (s === fx.since[0] && n > fx.since[1])) fx.since = [s, n];
+  });
+  if (put.length) idbTx('parts', 'readwrite', s => put.forEach(p => s.put(p, p.id))).then(() => idbTx('meta', 'readwrite', s => s.put(fx.since, 'since'))).catch(e => console.warn(e));
+  fx.at = Date.now();
+  return fx;
+}
+const faceParts = act => getDocs(query(collection(db, FX), where('act', '==', act))).then(s => s.docs);
+async function faceLoad(act) { const m = new Map(); (await faceParts(act)).forEach(s => partEntries(s.data()).forEach((v, k) => m.set(k, v))); return m; }
+async function faceWrite(act, m) {   // เขียนดัชนีของกิจกรรมใหม่ทั้งชุด (ส่วนที่เหลือจากชุดเดิมเขียนทับเป็นว่าง เพื่อให้เครื่องอื่นซิงก์ลบตาม)
+  const list = [...m].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([id, faces]) => ({ id, faces })), old = await faceParts(act), parts = packParts(act, list), keep = new Set(parts.map(p => p.id));
+  const ops = [...parts, ...old.filter(s => !keep.has(s.id)).map(s => ({ id: s.id, data: { v: 1, act, ids: [], fp: [], fd: '' } }))];
+  for (let i = 0; i < ops.length; i += 200) { const b = writeBatch(db); ops.slice(i, i + 200).forEach(o => b.set(doc(db, FX, o.id), { ...o.data, upd: serverTimestamp() })); await b.commit(); }
+  if (S.fx) S.fx.at = 0;
+}
+async function faceAdd(act, items) { const m = await faceLoad(act); items.forEach(x => m.set(x.id, x.faces.map(f => q8(f.d)))); await faceWrite(act, m); }
+async function faceBuild() {   // แอดมิน: สร้าง/เติมดัชนี (ภาพเก่าที่มี faces ในเอกสารภาพจะย้ายมาโดยไม่ต้องตรวจจับใหม่)
+  const plan = [];
+  for (const a of S.acts) { const m = await faceLoad(a.id); if (m.size !== (a.count || 0)) plan.push({ a, m }); }
+  if (!plan.length) return toast('ประมวลผลใบหน้าครบทุกภาพแล้ว');
+  const total = plan.reduce((t, x) => t + Math.max(0, (x.a.count || 0) - x.m.size), 0); let done = 0, ready = false;
+  const tick = () => { const l = $('#fl'); if (l) { l.textContent = `กำลังประมวลผล ${done}/${total}`; $('#fp').max = total || 1; $('#fp').value = done; } };
+  for (const { a, m } of plan) {
+    const P = await loadAlbum(a.id, true), ids = new Set(P.map(p => p.id)); [...m.keys()].forEach(id => ids.has(id) || m.delete(id));
+    const legacy = []; let fresh = 0;
+    for (const p of P.filter(p => !m.has(p.id))) {
+      try {
+        if (Array.isArray(p.faces)) { m.set(p.id, p.faces.map(f => q8(f.d))); legacy.push(p.id); }
+        else { if (!ready) { await loadModels(); ready = true; } const el = new Image(); el.src = await img(p.id, 'mid'); await el.decode(); m.set(p.id, descs(await detect(el)).map(f => q8(f.d))); fresh++; }
+      } catch (er) { console.warn(p.id, er); }
+      done++; tick(); if (fresh >= 50) { await faceWrite(a.id, m); fresh = 0; }
+    }
+    await faceWrite(a.id, m);
+    for (let i = 0; i < legacy.length; i += 400) { const b = writeBatch(db); legacy.slice(i, i + 400).forEach(id => b.update(doc(db, 'photos', id), { faces: deleteField() })); await b.commit().catch(e => console.warn(e)); }
+  }
+  S.ph = new Map(); toast('สร้างดัชนีใบหน้าเสร็จแล้ว');
+}
+const photoDocs = async ids => { const out = [], ch = []; for (let i = 0; i < ids.length; i += 30) ch.push(ids.slice(i, i + 30)); (await Promise.all(ch.map(c => getDocs(query(collection(db, 'photos'), where(documentId(), 'in', c)))))).forEach(s => s.docs.forEach(d => out.push({ id: d.id, ...d.data() }))); return out; };
+async function faceMore() { const v = S.fv, ids = v.items.slice(v.n, v.n + FPAGE).map(x => x.id); (await photoDocs(ids)).forEach(p => v.docs.set(p.id, p)); ids.forEach(id => v.docs.has(id) || v.docs.set(id, null)); v.n += ids.length; }
+async function faceRun(q, keep) {   // keep: 'one' = รูปมีหน้าเดียว (เสนอให้จำไว้) · 'multi' = หลายหน้า · 'saved' = ใช้ใบหน้าที่จำไว้
+  S.fv = { busy: 'กำลังโหลดดัชนีใบหน้า...' }; if (location.hash === '#face') faceView();
+  await Promise.all([faceSync(), meRefresh()]);
+  S.fv = { q, keep, items: faceMatch(q, S.fyear), docs: new Map(), n: 0 }; await faceMore();
+}
 async function faceSearch(file) {
-  S.fv = { busy: 1 }; location.hash === '#face' ? faceView() : go('face');
+  S.fv = { busy: 'กำลังวิเคราะห์ใบหน้า...' }; location.hash === '#face' ? faceView() : go('face');
   try {
     await loadModels();
     const found = await detect(await faceapi.bufferToImage(file));            // รูปไม่ถูกส่งขึ้นเซิร์ฟเวอร์
     if (!found.length) S.fv = { msg: 'ไม่พบใบหน้าในรูป ลองรูปที่เห็นหน้าชัดขึ้น' };
-    else {
-      const q = Array.from(found.sort((a, b) => b.detection.box.area - a.detection.box.area)[0].descriptor);
-      S.fv = { list: (await loadPhotos()).filter(shown).map(p => ({ p, d: Math.min(...(p.faces || []).map(f => dist(q, f.d)), 9) })).filter(x => x.d < THRESHOLD).sort((a, b) => a.d - b.d).map(x => x.p) };
-    }
+    else await faceRun(Array.from(found.sort((a, b) => b.detection.box.area - a.detection.box.area)[0].descriptor), found.length === 1 ? 'one' : 'multi');
   } catch (e) { S.fv = { msg: 'วิเคราะห์ไม่สำเร็จ: ' + e.message }; }
   if (location.hash === '#face') faceView();
 }
+async function faceSaved() {   // กดปุ่มเดียว: ใช้ใบหน้าที่จำไว้ในเครื่อง ไม่ต้องโหลดโมเดลหรือเลือกรูป
+  S.fv = { busy: 'กำลังค้นด้วยใบหน้าที่จำไว้...' }; location.hash === '#face' ? faceView() : go('face');
+  try {
+    const q = await meGet();
+    if (!q) { S.me = false; S.fv = { msg: 'ไม่พบใบหน้าที่จำไว้ในเครื่องนี้ ลองถ่ายรูปหรือเลือกรูปใหม่' }; }
+    else await faceRun(q, 'saved');
+  } catch (e) { S.fv = { msg: 'ค้นหาไม่สำเร็จ: ' + e.message }; }
+  if (location.hash === '#face') faceView();
+}
 function faceView() {
-  const v = S.fv; if (!v) return home(); S.list = v.list || [];
-  main.innerHTML = bar() + hero('ผลค้นหาด้วยใบหน้า', v.busy ? 'กำลังวิเคราะห์ใบหน้า...' : v.msg || `พบ ${v.list.length} ภาพ`, 1) + (v.list ? photos(v.list) : ''); watch();
+  const v = S.fv; if (!v) return home();
+  const D = v.items ? v.items.slice(0, v.n).map(x => ({ x, p: v.docs.get(x.id) })).filter(o => o.p && shown(o.p)) : [], A = D.filter(o => o.x.d <= THRESHOLD), B = D.filter(o => o.x.d > THRESHOLD);
+  S.list = [...A, ...B].map(o => o.p);
+  const more = !!v.items && v.n < v.items.length, ys = [...new Set(S.acts.map(a => String(a.year || '')).filter(Boolean))].sort().reverse();
+  const kp = !v.items ? '' : v.keep === 'saved' ? ['<button class="btn sm line" data-a="fforget">ลบใบหน้าที่จำไว้</button>', 'ใช้ใบหน้าที่จำไว้ในเครื่องนี้ ไม่ได้ส่งขึ้นเซิร์ฟเวอร์']
+    : v.keep === 'one' ? [`<button class="btn sm line" data-a="fsave">${S.me ? 'เปลี่ยนเป็นใบหน้านี้' : 'จำใบหน้านี้ไว้'}</button>`, 'ครั้งหน้ากดปุ่มเดียวก็ค้นได้ เก็บเฉพาะในเครื่องนี้ ไม่ขึ้นเซิร์ฟเวอร์ ล้างเมื่อออกจากระบบ']
+    : v.keep === 'multi' ? ['', 'รูปนี้มีหลายใบหน้า จึงไม่เสนอให้จำไว้ (ใช้รูปที่มีหน้าตัวเองคนเดียว)'] : null;
+  const keepRow = kp ? `<div class="row" style="margin:0 0 14px;gap:8px 12px;flex-wrap:wrap;align-items:center">${kp[0]}<small class="mut">${kp[1]}</small></div>` : '';
+  const sub = v.busy || v.msg || `พบ ${S.list.length}${more ? '+' : ''} ภาพ`;
+  const chips = v.items && ys.length > 1 ? `<div class="row" style="margin:0 0 14px;gap:8px;flex-wrap:wrap"><button class="btn sm${S.fyear ? ' line' : ''}" data-a="fy" data-id="">ทุกปี</button>${ys.map(y => `<button class="btn sm${S.fyear === y ? '' : ' line'}" data-a="fy" data-id="${y}">${y}</button>`).join('')}</div>` : '';
+  const grid = (L, off) => '<div class="grid">' + L.map((o, i) => `<div class="card" data-a="lb" data-i="${i + off}">${lazy(o.p.id)}</div>`).join('') + '</div>';
+  main.innerHTML = bar() + hero('ผลค้นหาด้วยใบหน้า', sub, 1) + keepRow + chips + (A.length ? grid(A, 0) : '')
+    + (B.length ? '<p class="mut" style="margin:24px 0 10px">อาจใช่ (ความเหมือนต่ำกว่า)</p>' + grid(B, A.length) : '')
+    + (v.items && !D.length && !more ? '<p class="mut c">ไม่พบภาพที่ตรง ลองรูปที่เห็นหน้าชัดขึ้น หรือเลือก "ทุกปี"</p>' : '')
+    + (more ? '<div class="c" style="margin:20px 0"><button class="btn line" data-a="fmore">ดูเพิ่ม</button></div>' : ''); watch();
+}
+async function faceStat() {
+  try {
+    const fx = await faceSync(), l = $('#fl'); if (!l) return;
+    const A = new Set(S.acts.map(a => a.id)), n = S.acts.reduce((t, a) => t + (a.count || 0), 0); let d = 0; fx.parts.forEach(p => { if (A.has(p.act)) d += p.ids.length; }); d = Math.min(d, n);
+    l.textContent = `พร้อมค้นหาด้วยใบหน้า ${d}/${n} ภาพ`; $('#fp').max = n || 1; $('#fp').value = d;
+  } catch {}
 }
 
 // ---------- แอดมิน: จัดการภาพ (อัปโหลด 3 ขั้นตอน) ----------
@@ -540,10 +672,6 @@ function manage() {
 <div class="row" style="margin-top:12px"><div style="flex:1 1 240px"><div>ดึงรูปใหม่จาก Google Drive</div><small class="mut">ใช้เมื่อมีคนนำรูปไปใส่ใน Drive เอง</small></div><button class="btn line" data-a="sync">ดึงรูปใหม่</button></div>
 <div class="row" style="margin-top:16px"><div style="flex:1 1 240px"><div id="fl">กำลังตรวจสถานะ...</div><progress id="fp" value="0" max="1"></progress></div><button class="btn line" data-a="idx">ประมวลผลที่เหลือ</button></div></div>`;
   [s1, s2, s3][S.step - 1](); faceStat();
-}
-async function faceStat() {
-  try { const ph = await loadPhotos(), n = ph.length, d = ph.filter(p => p.faces).length, l = $('#fl'); if (!l) return;
-    l.textContent = `พร้อมค้นหาด้วยใบหน้า ${d}/${n} ภาพ`; $('#fp').max = n || 1; $('#fp').value = d; } catch {}
 }
 function list() {
   const q = S.q.trim(), L = S.acts.filter(a => ((a.year || '') + a.name).includes(q)).sort((a, b) => (b.year || '').localeCompare(a.year || '') || (b.date || '').localeCompare(a.date || ''));
@@ -610,19 +738,20 @@ async function post(x, onp) {
   });
 }
 async function run() {
-  if (S.run) return; S.run = true; S.prep = true; s3();
+  if (S.run) return; S.run = true; S.prep = true; s3(); const upAct = S.sel, idxNew = [];
   try { await loadModels(); } catch (e) { console.warn(e); } S.prep = false;
   for (const x of S.files) {
     if (x.st === 'ok') continue; x.st = 'up'; x.p = 0; x.err = ''; s3();
     try {
       let faces = null; try { faces = descs(await detect(await faceapi.bufferToImage(x.f))); } catch (e) { console.warn(e); }
       const { id } = await post(x, p => { x.p = p; s3q(); });
-      if (faces) await updateDoc(doc(db, 'photos', id), { faces });
+      if (faces) idxNew.push({ id, faces });
       x.st = 'ok';
     } catch (e) { x.st = 'err'; x.err = e.message; }
     s3();
   }
-  S.run = false; S.photos = null; try { await loadActs(); } catch {} s3();
+  if (idxNew.length) { try { await faceAdd(upAct, idxNew); } catch (e) { console.warn(e); toast('บันทึกดัชนีใบหน้าไม่สำเร็จ กด "ประมวลผลที่เหลือ" ที่หน้าจัดการภายหลัง'); } }
+  S.run = false; S.ph = new Map(); try { await loadActs(); } catch {} s3();
 }
 
 const TM = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'], TD = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
@@ -706,7 +835,21 @@ function bindPane() {
 // ---------- คลิกทั้งหมด ----------
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]'); if (!b) return; const k = b.dataset.a, id = b.dataset.id;
-  if (k === 'face') $('#file').click();
+  if (k === 'face') { if (S.me || isTouch()) faceSheet(); else $('#file').click(); }   // เดสก์ท็อปที่ยังไม่เคยจำไว้ -> เปิดเลือกไฟล์ทันที
+  else if (k === 'fsx') { if (b.id !== 'fs' || e.target === b) faceSheetClose(); }
+  else if (k === 'fcam') { faceSheetClose(); $('#cam').click(); }
+  else if (k === 'ffile') { faceSheetClose(); $('#file').click(); }
+  else if (k === 'fsaved') { faceSheetClose(); faceSaved(); }
+  else if (k === 'fsave') {
+    const q = S.fv?.q; if (!q || !S.user) return;
+    try { await mePut(q); S.me = true; toast('จำใบหน้าไว้ในเครื่องนี้แล้ว'); const y = scrollY; faceView(); scrollTo(0, y); } catch (er) { toast('บันทึกในเครื่องไม่สำเร็จ: ' + (er?.message || 'เบราว์เซอร์ไม่อนุญาต')); }
+  }
+  else if (k === 'fforget') {
+    try { await meDel(); S.me = false; toast('ลบใบหน้าที่จำไว้แล้ว'); } catch (er) { toast('ลบไม่สำเร็จ: ' + (er?.message || '')); }
+    faceSheetClose(); if (S.fv?.keep) S.fv.keep = null; if (location.hash === '#face' && S.fv?.items) { const y = scrollY; faceView(); scrollTo(0, y); }
+  }
+  else if (k === 'fmore') { const y = scrollY; await faceMore(); faceView(); scrollTo(0, y); }
+  else if (k === 'fy') { S.fyear = id; const v = S.fv; if (v?.q) { v.items = faceMatch(v.q, S.fyear); v.n = 0; try { await faceMore(); } catch (er) { toast(er.message); } } faceView(); }
   else if (k === 'sort') {
     S.sort = id; b.parentElement.querySelectorAll('button').forEach(x => { const on = x.dataset.id === id; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
     const h = $('.hero p'); if (h) h.textContent = id === 'az' ? 'ภาพทั้งหมด เรียงตามตัวอักษร' : 'ภาพทั้งหมด เรียงจากล่าสุด';
@@ -766,7 +909,7 @@ document.addEventListener('click', async e => {
     b.disabled = true;
     try {
       const r = (await call('deleteActivity')({ id })).data;
-      S.photos = null; S.alb = null; if (S.sel === id) { S.sel = null; S.step = 1; S.files = []; }
+      S.ph = new Map(); S.alb = null; if (S.sel === id) { S.sel = null; S.step = 1; S.files = []; }
       await loadActs(); toast(`ลบอัลบั้มแล้ว (${r.photos} ภาพ)`); go('activities');
     } catch (er) { b.disabled = false; toast(er.message); }
   }
@@ -778,21 +921,12 @@ document.addEventListener('click', async e => {
   else if (k === 'more') { S.files = []; S.step = 2; manage(); }
   else if (k === 'sync') {
     b.disabled = true; toast('กำลังดึงรูปจาก Google Drive...');
-    try { const r = (await call('syncDrive')()).data; S.photos = null; await loadActs(); toast(`เสร็จแล้ว: ${r.activities} กิจกรรม ${r.photos} ภาพ` + (r.removed ? ` (ลบรายการเก่า ${r.removed})` : '')); if (location.hash === '#manage') manage(); }
+    try { const r = (await call('syncDrive')()).data; S.ph = new Map(); await loadActs(); toast(`เสร็จแล้ว: ${r.activities} กิจกรรม ${r.photos} ภาพ` + (r.removed ? ` (ลบรายการเก่า ${r.removed})` : '')); if (location.hash === '#manage') manage(); }
     catch (er) { toast(er.message); } b.disabled = false;
   }
   else if (k === 'idx') {
     if (S.ix) return; S.ix = true;
-    try {
-      await loadModels(); const todo = (await loadPhotos()).filter(p => !p.faces); let n = 0;
-      if (!todo.length) toast('ประมวลผลใบหน้าครบทุกภาพแล้ว');
-      for (const p of todo) {
-        try { const el = new Image(); el.src = await img(p.id, 'mid'); await el.decode(); const faces = descs(await detect(el)); await updateDoc(doc(db, 'photos', p.id), { faces }); p.faces = faces; }
-        catch (er) { console.warn(p.id, er); }
-        const l = $('#fl'); n++; if (l) { l.textContent = `กำลังประมวลผล ${n}/${todo.length}`; $('#fp').max = todo.length; $('#fp').value = n; }
-      }
-      if (todo.length) toast('สร้างดัชนีใบหน้าเสร็จแล้ว');
-    } catch (er) { toast(er.message); }
+    try { await faceBuild(); } catch (er) { toast(er.message); }
     S.ix = false; faceStat();
   }
 });

@@ -546,3 +546,24 @@ body{--fg:#f2f2f0;--ok:#4cc38a;--err:#ff7b6b;--bg:#0c0a08;--card:#1b1916;--line:
 #bgfx b{position:absolute;left:0;top:0;width:46vmax;height:46vmax;margin:-23vmax 0 0 -23vmax;border-radius:50%;background:radial-gradient(closest-side,var(--g1),transparent);opacity:0;transform:scale(.15);animation:bgrip 1.1s cubic-bezier(.2,.7,.2,1) forwards}
 @keyframes bgrip{20%{opacity:.9}to{opacity:0;transform:scale(1)}}
 @media(prefers-reduced-motion:reduce){#bgfx i::before,#bgfx b{animation:none!important}#bgfx i{transition:none}}
+/* ---- v31 แผ่นเลือกวิธีค้นหาด้วยใบหน้า ---- */
+#fs{position:fixed;inset:0;z-index:35;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.55);opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}
+#fs.on{opacity:1;visibility:visible}
+.fs-b{width:min(440px,100%);box-sizing:border-box;display:flex;flex-direction:column;gap:10px;padding:22px 20px calc(20px + env(safe-area-inset-bottom,0px));background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:22px 22px 0 0;transform:translateY(24px);transition:transform .35s var(--sp)}
+#fs.on .fs-b{transform:none}
+.fs-b p{margin:0 0 6px;font-size:13px}.fs-b .btn{justify-content:center}
+@media(min-width:600px){#fs{align-items:center}.fs-b{border-radius:22px;padding-bottom:20px}}
+@media(prefers-reduced-motion:reduce){#fs,.fs-b{transition:none}}
+/* ---- v32 ปุ่มค้นหาด้วยใบหน้า (มินิมอล: ไอคอนในวงกลม + ข้อความสองบรรทัด) ---- */
+.fbtn{display:inline-flex;align-items:center;gap:12px;min-height:52px;padding:6px 22px 6px 6px;border:1px solid color-mix(in srgb,var(--fg) 22%,transparent);border-radius:999px;background:transparent;color:var(--fg);font:inherit;text-align:left;cursor:pointer;transition:border-color .2s,background-color .2s,transform .3s var(--sp)}
+.fb-i{width:40px;height:40px;flex:none;display:grid;place-items:center;border-radius:50%;background:var(--fg);color:var(--bg);transition:transform .35s var(--sp)}
+.fb-i .ic{width:20px;height:20px}
+.fb-t{display:flex;flex-direction:column;line-height:1.25}
+.fb-t b{font:500 14px Prompt,Inter,sans-serif}
+.fb-t small{font-size:12px;color:var(--mut)}
+@media(hover:hover){.fbtn:hover{border-color:var(--fg);background:color-mix(in srgb,var(--fg) 6%,transparent)}.fbtn:hover .fb-i{transform:scale(1.08)}}
+.fbtn:active{transform:scale(.98)}
+.fbtn:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+@media(max-width:560px){.row>.fbtn{flex:1 1 100%}.c-intro .fbtn{width:100%}}
+@media(prefers-reduced-motion:reduce){.fbtn,.fb-i{transition:none}}
+
