@@ -46,15 +46,16 @@ if ('serviceWorker' in navigator) {
 // ---------- เข้าสู่ระบบ ----------
 $('#out').onclick = () => signOut(auth);
 $('#adm').onclick = () => go('manage');
+$('#homeBtn').onclick = () => go('home');
 $('#faceBtn').onclick = () => $('#file').click();
 $('#file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) faceSearch(f); };
 
 onAuthStateChanged(auth, async u => {
   if (u && DOMAIN && !u.email.endsWith('@' + DOMAIN)) { main.innerHTML = '<p class="c">ต้องใช้บัญชีโรงเรียน</p>'; return signOut(auth); }
   S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.photos = null;
-  ['#out', '#faceBtn'].forEach(i => $(i).classList.toggle('hide', !u)); $('#adm').classList.toggle('hide', !S.admin);
+  ['#out', '#faceBtn', '#homeBtn'].forEach(i => $(i).classList.toggle('hide', !u)); $('#adm').classList.toggle('hide', !S.admin);
   if (!u) return landing();
-  main.innerHTML = '<p class="c mut" style="padding:48px 0">กำลังโหลด...</p>';
+  main.innerHTML = '<div class="grid acts" style="margin-top:48px">' + '<div class="sk"></div>'.repeat(6) + '</div>';
   try { await loadActs(); } catch (e) { main.innerHTML = `<p class="c err">โหลดข้อมูลไม่สำเร็จ: ${esc(e.message)}</p>`; return; }
   route();
 });
@@ -66,7 +67,28 @@ const loadActs = async () => { S.acts = (await getDocs(collection(db, 'activitie
 const loadPhotos = async () => { if (!S.photos) S.photos = (await getDocs(collection(db, 'photos'))).docs.map(d => ({ id: d.id, ...d.data() })); return S.photos; };
 
 // ---------- เปลี่ยนหน้า (View Transitions ถ้าเบราว์เซอร์รองรับ) ----------
-function route() { const f = () => draw(); (matchMedia('(prefers-reduced-motion:reduce)').matches || !document.startViewTransition) ? f() : document.startViewTransition(f); }
+// ---------- เมนู: แถบเลื่อน + เปลี่ยนหน้า ----------
+const nav = $('#nav'), pill = Object.assign(document.createElement('span'), { className: 'nav-pill' });
+nav.prepend(pill);
+function pillPlace(anim) {
+  const t = nav.querySelector('.nav-item.on');
+  if (!t || !t.offsetWidth) { pill.style.opacity = 0; return; }
+  pill.classList.toggle('no-anim', !anim);
+  pill.style.cssText += `;opacity:1;width:${t.offsetWidth}px;height:${t.offsetHeight}px;transform:translate(${t.offsetLeft}px,${t.offsetTop}px)`;
+}
+if (window.ResizeObserver) new ResizeObserver(() => pillPlace(false)).observe(nav);
+function setNav() {
+  const h = location.hash.slice(1) || 'home', r = h.startsWith('act-') ? 'home' : h;
+  nav.querySelectorAll('.nav-item[data-r]').forEach(b => b.classList.toggle('on', b.dataset.r === r));
+  pillPlace(true);
+}
+let prevH = '';
+function route() {
+  const h = location.hash.slice(1) || 'home';
+  const cls = h.startsWith('act-') || h === 'face' ? 'view-fwd' : prevH.startsWith('act-') || prevH === 'face' ? 'view-back' : 'view-up';
+  prevH = h; setNav(); draw();
+  main.classList.remove('view-up', 'view-fwd', 'view-back'); void main.offsetWidth; main.classList.add(cls);
+}
 function draw() {
   const h = location.hash.slice(1) || 'home'; scrollTo(0, 0);
   if (!S.user) return landing();
