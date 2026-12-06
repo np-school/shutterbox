@@ -13,3 +13,8 @@ ROOT / ปี / `วันเดือนปี ชื่อกิจกรร�
 
 ## อัปโหลดจากเว็บ (แอดมิน)
 ต้องให้ service account ของ Functions เป็น **Contributor หรือ Content manager** ของ Shared drive (ไม่ใช่แค่ Viewer) แล้ว deploy functions ใหม่ จากนั้นใช้ /#admin สร้างกิจกรรมและอัปโหลดภาพได้
+
+## อัปเดตหน้าตาใหม่ (v4)
+- วางทับโฟลเดอร์ `public/` แล้วรัน `firebase deploy --only hosting` (Functions และ rules ไม่ต้องแก้)
+- แอดมินกดปุ่ม **จัดการ** ที่แถบบน (แทนการพิมพ์ /#admin) เมนูนี้แสดงตามรายชื่อ `ADMINS` ใน `public/app.js` ซึ่งต้องตรงกับ `firestore.rules` และ `functions/.env`
+- ไฟล์ `functions/.env` ไม่ได้อยู่ในแพ็กเกจนี้ ให้ใช้ของเดิมต่อ

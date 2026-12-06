@@ -5,6 +5,11 @@ const { google } = require('googleapis');
 admin.initializeApp();
 const db = admin.firestore();
 const REGION = 'asia-southeast1';
+// แปลง error ของ Drive เป็นข้อความที่อ่านออก แทนที่จะขึ้นแค่ "internal"
+const wrap = fn => async (req) => {
+  try { return await fn(req); }
+  catch (e) { if (e instanceof HttpsError) throw e; console.error(e); throw new HttpsError('failed-precondition', 'Drive: ' + (e.errors?.[0]?.message || e.message)); }
+};
 const drive = () => google.drive({
   version: 'v3',
   auth: new google.auth.GoogleAuth({ scopes: ['https://www.googleapis.com/auth/drive'] }),
@@ -28,7 +33,7 @@ function parseName(raw) {
   return { title: rest || name, date: `${y}-${p(mo)}-${p(d)}` };
 }
 
-exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512MiB' }, async (req) => {
+exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512MiB' }, wrap(async (req) => {
   if (!admins().includes(req.auth?.token?.email)) throw new HttpsError('permission-denied', 'admin only');
   const d = drive();
   const list = async (q, fields) => {
@@ -75,7 +80,7 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
     }
   }
   return { years: years.length, activities: nAct, photos: total, removed };
-});
+}));
 
 // ส่งภาพจาก Drive ให้ผู้ใช้ที่ล็อกอินแล้วเท่านั้น
 exports.image = onRequest({ region: REGION, memory: '512MiB' }, async (req, res) => {
@@ -106,7 +111,7 @@ const THAB = ['', 'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค
 const esc = x => String(x).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
-exports.createActivity = onCall({ region: REGION }, async (req) => {
+exports.createActivity = onCall({ region: REGION }, wrap(async (req) => {
   if (!admins().includes(req.auth?.token?.email)) throw new HttpsError('permission-denied', 'admin only');
   const { year, title, date } = req.data || {};
   const y = String(year || '').trim(), t = String(title || '').trim();
@@ -128,7 +133,7 @@ exports.createActivity = onCall({ region: REGION }, async (req) => {
     fields: 'id', supportsAllDrives: true })).data;
   await db.doc(`activities/${f.id}`).set({ name: t, folderName, date: iso, year: y, count: 0, coverId: null });
   return { id: f.id, name: t, year: y };
-});
+}));
 
 // รับไฟล์ภาพทีละไฟล์ (สูงสุด ~32 MB ต่อไฟล์ ตามข้อจำกัดของ Cloud Functions)
 exports.upload = onRequest({ region: REGION, cors: true, memory: '1GiB', timeoutSeconds: 300, maxInstances: 5 }, async (req, res) => {
