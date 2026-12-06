@@ -35,18 +35,59 @@ const fmtR = a => {
   return s.y !== e.y ? `${s.d} ${MS[s.m]} ${s.y} – ${e.d} ${MS[e.m]} ${e.y}` : s.m !== e.m ? `${s.d} ${MS[s.m]} – ${e.d} ${MS[e.m]} ${e.y}` : `${s.d}–${e.d} ${MS[s.m]} ${s.y}`;
 };
 const S = { cal: { y: new Date().getFullYear(), m: new Date().getMonth(), sel: '', end: '', open: false }, user: null, admin: false, acts: [], photos: null, list: [], li: 0, lk: 0, models: false, step: 1, sel: null, files: [], q: '', nw: false, run: false, ix: false };
-const cache = new Map();
+const cache = new Map(), inflight = new Map(), BIG = new Set();   // cache ภาพ (blob URL) · คำขอที่กำลังโหลด · คิว LRU ของภาพขนาด mid/full
+const debounce = (f, ms = 140) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 S.prof = new Map();   // โปรไฟล์ที่ตั้งเอง profiles/{อีเมล} = { name, photo } ใช้แทนชื่อ/รูปจาก Google ทุกที่ที่แสดงช่างภาพ
 const pf = x => { const p = S.prof.get(x.email); return p && (p.name || p.photo) ? { ...x, name: p.name || x.name, photo: p.photo || x.photo } : x; };
 const shown = p => !p.hidden;                                   // ภาพที่เจ้าหน้าที่ซ่อนไว้ ผู้ใช้ทั่วไปจะไม่เห็น
 const pday = p => p.day === 'all' ? '' : p.day || (p.createdTime ? new Date(p.createdTime).toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' }) : '');   // p.day = วันที่ระบุเองตอนอัปโหลด ('all' = รวมทั้งหมด ไม่แยกวัน)
 
 // ---------- อนิเมชันกดปุ่ม/สลับแท็บ แบบลูกบอลเด้งดึ๋ง ----------
-const BOING = '.btn,.seg button,.nav-item,.hbtn,.opt,.roll,.cal-g button,.th button';
-function boing(el) { if (!el) return; el.classList.remove('boing'); void el.offsetWidth; el.classList.add('boing'); }
-document.addEventListener('click', e => { const t = e.target.closest(BOING); if (t && !t.disabled) boing(t); }, true);
-document.addEventListener('animationend', e => { if (e.animationName === 'boing') e.target.classList.remove('boing'); }, true);
+const REDUCE = matchMedia('(prefers-reduced-motion:reduce)');
+const BOING = '.btn,.seg button,.nav-item,.hbtn,.opt,.roll,.cal-g button,.th button,.dtabs a,.dtabs button';
+// เด้งแบบค่อยๆ คลาย (แต่ละช่วงมี easing ของตัวเอง ไม่กระตุกเป็นเส้นตรง) ใช้ Web Animations จึงไม่ต้อง reflow หน้าทั้งหน้า
+const BOING_KF = [
+  { transform: 'scale(1.05,.92)', easing: 'cubic-bezier(.2,.7,.3,1)' },
+  { transform: 'scale(.97,1.05)', offset: .3, easing: 'ease-in-out' },
+  { transform: 'scale(1.015,.985)', offset: .58, easing: 'ease-in-out' },
+  { transform: 'scale(.997,1.003)', offset: .8, easing: 'ease-out' },
+  { transform: 'none' }
+];
+function boing(el) {
+  if (!el || !el.animate || REDUCE.matches) return;
+  el.getAnimations().forEach(a => { if (a.id === 'boing') a.cancel(); });
+  el.animate(BOING_KF, { duration: 520, id: 'boing' });
+}
+// คลิกด้วยเมาส์/นิ้ว: CSS (:active + สปริงตอนปล่อย) จัดการให้แล้ว · JS เด้งให้เฉพาะตอนกดด้วยคีย์บอร์ด (e.detail = 0)
+document.addEventListener('click', e => { if (e.detail) return; const t = e.target.closest(BOING); if (t && !t.disabled) boing(t); }, true);
 document.addEventListener('touchstart', () => {}, { passive: true });   // ให้ :active ทำงานบน iOS Safari
+
+// v25-begin ---------- แท็บทุกชุด (วันในอัลบั้ม · ตั้งค่า · เรียงลำดับ · วันตอนอัปโหลด) เลื่อนแถบสีเหมือนเมนูหลัก + เปลี่ยนเฉพาะเนื้อหา ไม่วาดทั้งหน้า ----------
+const tabRO = window.ResizeObserver ? new ResizeObserver(es => { const s = new Set(); es.forEach(e => { const b = e.target.closest('.dtabs,.seg'); if (b && b.isConnected) s.add(b); }); s.forEach(b => tabPill(b, false)); }) : null;
+function tabPill(bar, anim) {   // anim=false: วางตำแหน่งทันที (วาดครั้งแรก/ปรับขนาด) · anim=true: เลื่อนด้วยสปริงเดียวกับเมนูหลัก
+  if (!bar) return;
+  let p = bar.querySelector(':scope>.tab-pill');
+  if (!p) {
+    p = document.createElement('span'); p.className = 'tab-pill no-anim'; bar.append(p); bar.classList.add('pl'); anim = false;
+    if (tabRO) { tabRO.observe(bar); [...bar.children].forEach(c => c !== p && tabRO.observe(c)); }   // ฟอนต์โหลดเสร็จ/หมุนจอ แล้วขนาดปุ่มเปลี่ยน แถบต้องตามไปด้วย
+  }
+  const t = bar.querySelector(':scope>.on');
+  if (!t || !t.offsetWidth) { p.style.opacity = 0; return; }
+  p.classList.toggle('no-anim', !anim || REDUCE.matches);
+  Object.assign(p.style, { opacity: 1, width: t.offsetWidth + 'px', height: t.offsetHeight + 'px', transform: `translate(${t.offsetLeft}px,${t.offsetTop}px)` });
+  if (bar.scrollWidth > bar.clientWidth + 1) bar.scrollTo({ left: Math.max(0, t.offsetLeft - (bar.clientWidth - t.offsetWidth) / 2), behavior: anim && !REDUCE.matches ? 'smooth' : 'auto' });   // แท็บยาวเลื่อนได้: พาแท็บที่เลือกมาไว้กลาง
+}
+const pills = (root = main) => root.querySelectorAll('.dtabs,.seg').forEach(b => tabPill(b, false));
+if (document.fonts?.ready) document.fonts.ready.then(() => pills());
+function enter(el, dir = 0) {   // เนื้อหาใหม่สไลด์+เฟดเข้าตามทิศของแท็บ (Web Animations เหมือนอนิเมชันเปลี่ยนหน้า)
+  if (!el || REDUCE.matches || !el.animate) return;
+  el.getAnimations().forEach(a => a.id === 'tabin' && a.cancel());
+  el.classList.add('nr'); clearTimeout(el._nr); el._nr = setTimeout(() => el.classList.remove('nr'), 340);   // ระหว่างนี้ไม่ให้การ์ดเด้งซ้ำทีละใบ
+  el.animate([{ opacity: 0, transform: `translateX(${dir * 26}px)` }, { opacity: 1, transform: 'none' }], { duration: 300, easing: 'cubic-bezier(.22,.8,.2,1)', id: 'tabin' });
+}
+const swapPane = (el, html, dir) => { el.innerHTML = html; enter(el, dir); };
+// v25-end
 function toast(m) { const t = $('#t'); t.textContent = m; t.classList.add('on'); clearTimeout(t.k); t.k = setTimeout(() => t.classList.remove('on'), 3000); }
 const login = () => signInWithPopup(auth, new GoogleAuthProvider()).catch(e => toast(e.message));
 const hero = (t, sub, s) => `<section class="hero${s ? ' s' : ''}"><h2>${t}</h2><p>${sub}</p></section>`;
@@ -78,6 +119,7 @@ onAuthStateChanged(auth, async u => {
   route();
 });
 function landing() {
+  main.classList.remove('pol-pg'); document.body.classList.remove('pol-bg');
   main.innerHTML = hero('ภาพแห่งความทรงจำ<br>ของชาวหนองกี่พิทยาคม', 'เข้าสู่ระบบด้วยบัญชีโรงเรียนเพื่อดูและดาวน์โหลดภาพกิจกรรม') + '<div><button class="btn" id="l">เข้าสู่ระบบด้วย Google</button></div>';
   $('#l').onclick = login;
 }
@@ -95,7 +137,7 @@ function pillPlace(anim) {
   const t = nav.querySelector('.nav-item.on');
   if (!t || !t.offsetWidth) { pill.style.opacity = 0; return; }
   pill.classList.toggle('no-anim', !anim);
-  pill.style.cssText += `;opacity:1;width:${t.offsetWidth}px;height:${t.offsetHeight}px;transform:translate(${t.offsetLeft}px,${t.offsetTop}px)`;
+  Object.assign(pill.style, { opacity: 1, width: t.offsetWidth + 'px', height: t.offsetHeight + 'px', transform: `translate(${t.offsetLeft}px,${t.offsetTop}px)` });
 }
 if (window.ResizeObserver) new ResizeObserver(() => pillPlace(false)).observe(nav);
 const subPg = h => h.startsWith('act-') || h.startsWith('pg-') || h === 'face';   // หน้าย่อยที่ให้เมนู "กิจกรรม" ค้างไว้
@@ -105,32 +147,80 @@ function setNav() {
   pillPlace(true);
 }
 let prevH = '';
+const scrolls = new Map();   // จำตำแหน่งเลื่อนของแต่ละหน้า เพื่อกด "กลับ" แล้วอยู่ตำแหน่งเดิม
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+const baseH = h => h.split('~')[0];
+const ENTER = {
+  up: [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }],
+  fwd: [{ opacity: 0, transform: 'translateX(28px)' }, { opacity: 1, transform: 'none' }],
+  back: [{ opacity: 0, transform: 'translateX(-28px)' }, { opacity: 1, transform: 'none' }],
+  fade: [{ opacity: 0 }, { opacity: 1 }]
+};
+let enterAnim = null;
+function fadeMain(cls) {   // อนิเมชันเข้าของหน้า (Web Animations: ไม่ต้องสลับคลาส/บังคับ reflow)
+  if (enterAnim) { enterAnim.cancel(); enterAnim = null; }
+  if (REDUCE.matches || !main.animate) return;
+  enterAnim = main.animate(ENTER[cls], { duration: cls === 'fade' ? 180 : 280, easing: 'cubic-bezier(.22,.8,.2,1)' });
+}
 function route() {
   const h = location.hash.slice(1) || 'home';
-  const cls = subPg(h) ? 'view-fwd' : subPg(prevH) ? 'view-back' : 'view-up';
-  prevH = h; setNav(); draw();
-  main.classList.remove('view-up', 'view-fwd', 'view-back'); void main.offsetWidth; main.classList.add(cls);
+  if (prevH) scrolls.set(prevH, scrollY);
+  // สลับแท็บวันในอัลบั้มเดียวกัน = แค่เฟด · เข้าหน้าย่อย = สไลด์เข้า · ย้อนกลับ = สไลด์กลับ + คืนตำแหน่งเลื่อน
+  const cls = prevH && baseH(h) === baseH(prevH) ? 'fade' : subPg(h) ? 'fwd' : subPg(prevH) ? 'back' : 'up';
+  if (cls === 'fade' && albumSwap(h)) { prevH = h; return; }   // v25: สลับแท็บวันในอัลบั้มเดิม ไม่วาดทั้งหน้า ไม่เด้งขึ้นบน
+  const y = cls === 'back' ? scrolls.get(h) || 0 : 0;
+  prevH = h; setNav(); draw(); scrollTo(0, y); fadeMain(cls);
 }
 function draw() {
-  const h = location.hash.slice(1) || 'home'; scrollTo(0, 0);
+  const h = location.hash.slice(1) || 'home';
+  const pol = !!S.user && (['home', 'activities', 'photographers', 'manage', 'settings'].includes(h) || h.startsWith('pg-'));   // v19: หน้าแรก/กิจกรรม พื้นดำ
+  main.classList.toggle('pol-pg', pol); document.body.classList.toggle('pol-bg', pol);   // v22: พื้นดำที่ body (เฟดสีได้ ไม่กระพริบ)
   if (!S.user) return landing();
   return h === 'manage' ? manage() : h === 'settings' ? settings() : h === 'activities' ? activities() : h === 'photographers' ? photographers() : h === 'face' ? faceView() : h.startsWith('act-') ? act(h.slice(4)) : h.startsWith('pg-') ? photographer(h.slice(3)) : home();
 }
 addEventListener('hashchange', route);
 
 // ---------- โหลดภาพผ่าน Function พร้อม ID token ----------
-async function img(id, size) {
-  const k = id + size; if (cache.has(k)) return cache.get(k);
-  const r = await fetch(`/api/image?id=${id}&size=${size}`, { headers: { Authorization: 'Bearer ' + await auth.currentUser.getIdToken() } });
-  if (!r.ok) throw new Error(r.status);
-  const url = URL.createObjectURL(await r.blob()); cache.set(k, url); return url;
+const touch = k => { if (BIG.has(k)) { BIG.delete(k); BIG.add(k); } };
+function keep(k, url) {   // เก็บ blob URL; ภาพ mid/full เก็บแค่ 14 ภาพล่าสุด (คืนหน่วยความจำ ไม่ให้เครื่องอืดเมื่อดูภาพเต็มเยอะๆ)
+  cache.set(k, url);
+  if (k.endsWith('thumb')) return;
+  BIG.delete(k); BIG.add(k);
+  while (BIG.size > 14) { const o = BIG.values().next().value; BIG.delete(o); URL.revokeObjectURL(cache.get(o)); cache.delete(o); }
 }
-const io = new IntersectionObserver(es => es.forEach(async e => {
-  if (!e.isIntersecting) return; io.unobserve(e.target);
-  try { e.target.onload = () => e.target.classList.add('in'); e.target.src = await img(e.target.dataset.id, 'thumb'); } catch {}
-}), { rootMargin: '200px' });
-const lazy = id => `<img class="ph" data-id="${id}" alt="">`;
-const watch = () => main.querySelectorAll('img[data-id]').forEach(i => io.observe(i));
+async function img(id, size) {
+  const k = id + size; if (cache.has(k)) { touch(k); return cache.get(k); }
+  if (inflight.has(k)) return inflight.get(k);   // ขอซ้ำพร้อมกัน (เช่นปกเดียวกันขึ้นหลายที่) ใช้คำขอเดียว
+  const p = (async () => {
+    const r = await fetch(`/api/image?id=${id}&size=${size}`, { headers: { Authorization: 'Bearer ' + await auth.currentUser.getIdToken() } });
+    if (!r.ok) throw new Error(r.status);
+    const url = URL.createObjectURL(await r.blob()); keep(k, url); return url;
+  })().finally(() => inflight.delete(k));
+  inflight.set(k, p); return p;
+}
+// โหลดภาพย่อทีละไม่เกิน 6 รูป เริ่มจากรูปที่ใกล้หน้าจอที่สุด · รอถอดรหัสภาพเสร็จก่อนค่อยเฟดเข้า (เลื่อนเร็วแล้วไม่สะดุด)
+const imgQ = []; let imgBusy = 0;
+const io = new IntersectionObserver(es => { es.forEach(e => { if (e.isIntersecting) { io.unobserve(e.target); imgQ.push(e.target); } }); pump(); }, { rootMargin: '700px 0px' });
+function pump() {
+  while (imgBusy < 6 && imgQ.length) {
+    const vh = innerHeight; let bi = 0, bd = Infinity;
+    imgQ.forEach((t, i) => { const r = t.getBoundingClientRect(), d = r.bottom < -1000 || r.top > vh + 1000 ? 1e9 : Math.abs(r.top + r.height / 2 - vh / 2); if (d < bd) { bd = d; bi = i; } });
+    const t = imgQ.splice(bi, 1)[0];
+    if (!t.isConnected || t.getAttribute('src')) continue;
+    if (bd >= 1e9) { io.observe(t); continue; }   // เลื่อนผ่านไปไกลแล้ว: รอจนกลับมาใกล้ค่อยโหลด
+    imgBusy++; loadThumb(t).finally(() => { imgBusy--; pump(); });
+  }
+}
+async function loadThumb(t) {
+  try {
+    const u = await img(t.dataset.id, 'thumb'); if (!t.isConnected) return;
+    t.decoding = 'async'; t.src = u;
+    try { await t.decode(); } catch {}
+    t.classList.add('in');
+  } catch {}
+}
+const lazy = id => { const u = cache.get(id + 'thumb'); return `<img class="ph${u ? ' in' : ''}" data-id="${id}" alt="" decoding="async"${u ? ` src="${u}"` : ''}>`; };   // v25: ภาพที่เคยโหลดแล้วใส่ src ทันที ไม่กะพริบตอนสลับแท็บ
+const watch = () => main.querySelectorAll('img[data-id]:not([src])').forEach(i => io.observe(i));
 
 // ---------- หน้าผู้ใช้ ----------
 // ---------- การ์ดกิจกรรมแบบไทม์ไลน์ (v10): รูปใหญ่ · วันที่เป็นป้ายเหลือง · กิจกรรมหลายวันแสดงแยกรายวัน ----------
@@ -164,27 +254,50 @@ const pcWhen = a => {
 const pcPgs = a => {
   const L = (a.photographers || []).map(pf); if (!L.length) return '';
   const sh = L.slice(0, 3), more = L.length - sh.length;
-  return `<div class="pc-pg"><span class="pc-av" aria-hidden="true">${sh.map(uAv).join('')}</span><span class="pc-pn">${sh.map(x => `<a href="#pg-${encodeURIComponent(x.email)}" title="ดูอัลบั้มทั้งหมดของ ${esc(x.name || x.email)}">${esc(x.name || x.email.split('@')[0])}</a>`).join('<span class="sp">·</span>')}${more ? `<em>+${more}</em>` : ''}</span></div>`;
+  return `<div class="pc-pg">${sh.map(x => `<a class="pc-pgc" href="#pg-${encodeURIComponent(x.email)}" title="ดูอัลบั้มทั้งหมดของ ${esc(x.name || x.email)}"><span class="pc-av" aria-hidden="true">${uAv(x)}</span><span>${esc(x.name || x.email.split('@')[0])}</span></a>`).join('')}${more ? `<em class="pc-more">+${more}</em>` : ''}</div>`;
 };
+// ช่างภาพ: ชิปรูป + ชื่อ กดไปอัลบั้มทั้งหมดของคนนั้น (สูงสุด 3 คน ที่เหลือเป็น +N)
 // ไทล์รายวัน (เฉพาะกิจกรรมหลายวันที่มีข้อมูล dayStats จากการซิงก์/อัปโหลด) กดแล้วเปิดภาพของวันนั้น
 const pcDays = a => {
   const ds = a.dayStats; if (!rng(a) || !ds) return '';
   const L = Object.keys(ds).filter(k => k >= a.date && k <= a.dateEnd && ds[k].count).sort(); if (!L.length) return '';
   return `<div class="pc-days">${L.map(k => `<a href="#act-${a.id}~${k}"><span class="pw">${ds[k].coverId ? lazy(ds[k].coverId) : '<span class="ph"></span>'}</span><b>วันที่ ${dayNo(a, k)}</b><span>${WDS[dow(k)]} ${sday(k)}</span><i>${ds[k].count} ภาพ</i></a>`).join('')}</div>`;
 };
-const pcCard = (a, feat) => `<article class="pc${feat ? ' pc-feat' : ''}"><div class="pc-cv"><a class="pc-img" href="#act-${a.id}" aria-label="${esc(a.name)}">${cover(a.coverId)}</a>${pcWhen(a)}<span class="pc-cnt">${a.count || 0} ภาพ${rng(a) ? ' · ' + dayNo(a, a.dateEnd) + ' วัน' : ''}</span><div class="pc-ov">${feat ? '<span class="c-chip">ล่าสุด</span>' : ''}<span class="pc-dow">${ovDate(a)}</span><a class="pc-t" href="#act-${a.id}">${esc(a.name)}</a>${pcPgs(a)}</div></div>${pcDays(a)}</article>`;
-const actList = L => `<div class="pc-list">${L.map(a => pcCard(a)).join('')}</div>`;
+const NEW_DAYS = 7;
+const isNew = a => { const d = a.dateEnd || a.date; if (!d) return false; const x = (Date.now() - new Date(d + 'T23:59:59+07:00')) / 864e5; return x >= -1 && x <= NEW_DAYS; };
+const pcCard = (a, feat) => `<article class="pc${feat ? ' pc-feat' : ''}"><div class="pc-cv"><a class="pc-img" href="#act-${a.id}" aria-label="${esc(a.name)}">${cover(a.coverId)}</a>${pcWhen(a)}<span class="pc-cnt">${a.count || 0} ภาพ${rng(a) ? ' · ' + dayNo(a, a.dateEnd) + ' วัน' : ''}</span><div class="pc-ov">${feat ? '<span class="c-chip">ล่าสุด</span>' : isNew(a) ? '<span class="c-chip">ใหม่</span>' : ''}<span class="pc-dow">${ovDate(a)}</span><a class="pc-t" href="#act-${a.id}">${esc(a.name)}</a>${pcPgs(a)}</div></div>${pcDays(a)}</article>`;
+const actList = L => `<div class="pol-wall">${polList(L)}</div>`;
+// ---------- v19 · กระดานโพลารอยด์: พื้นดำ · ภาพเอียงสุ่ม · แยกกลุ่มตามเดือน · ครบทั้งวันที่และช่างภาพ ----------
+const rnd = (lo, hi) => (lo + Math.random() * (hi - lo)).toFixed(1);
+const polDate = a => {
+  if (!a.date) return a.year ? `<div class="pol-date"><span class="pd-t"><strong>ปี ${esc(a.year)}</strong></span></div>` : '';
+  const s = pd(a.date), r = rng(a), e = r ? pd(a.dateEnd) : null;
+  const mon = r && e.m !== s.m ? MS[s.m] + ' – ' + MS[e.m] : MF[s.m], wd = r ? `วัน${WD[dow(a.date)]} – วัน${WD[dow(a.dateEnd)]}` : `วัน${WD[dow(a.date)]}`;
+  return `<div class="pol-date"><b class="pd-n">${r ? s.d + '–' + e.d : s.d}</b><span class="pd-t"><strong>${mon} ${(e || s).y}</strong><small>${wd}</small></span></div>`;
+};
+const polCard = a => { const has = (a.photographers || []).length;
+  return `<article class="pol-w" style="--r:${rnd(-7, 7)}deg;--t:${rnd(-10, 10)}deg;margin-top:${rnd(0, 26)}px"><div class="pol"><div class="pol-ph"><a class="pol-img" href="#act-${a.id}" tabindex="-1" aria-hidden="true">${cover(a.coverId)}</a><span class="pc-cnt">${a.count || 0} ภาพ${rng(a) ? ' · ' + dayNo(a, a.dateEnd) + ' วัน' : ''}</span>${isNew(a) ? '<span class="c-chip">ใหม่</span>' : ''}</div>${polDate(a)}<a class="pol-t" href="#act-${a.id}">${esc(a.name)}</a><div class="pol-by">${has ? '<small>ถ่ายภาพโดย</small>' + pcPgs(a) : '<small>ยังไม่ระบุช่างภาพ</small>'}</div></div>${pcDays(a)}</article>`; };
+const polList = L => `<div class="pol-list">${L.map(polCard).join('')}</div>`;
 function monthGroups(L) {
   const g = new Map(); L.forEach(a => { const k = a.date ? a.date.slice(0, 7) : 'x'; if (!g.has(k)) g.set(k, []); g.get(k).push(a); });
-  return [...g].map(([k, l]) => `<h2 class="c-mon">${k === 'x' ? 'ไม่ระบุวันที่' : MF[+k.slice(5)] + ' ' + (+k.slice(0, 4) + 543)}<small>${l.length} กิจกรรม</small></h2>` + actList(l)).join('');
+  return '<div class="pol-wall">' + [...g].map(([k, l]) => `<section><h2 class="c-mon">${k === 'x' ? 'ไม่ระบุวันที่' : MF[+k.slice(5)] + '<small>' + (+k.slice(0, 4) + 543) + ' · ' + l.length + ' กิจกรรม</small>'}</h2>${polList(l)}</section>`).join('') + '</div>';
 }
+// "วันนี้เมื่อปีก่อน": อัลบั้มของปีก่อน ๆ ที่ช่วงวันจัดงานครอบคลุมเดือน-วันของวันนี้ (เวลาไทย)
+const lastYears = () => {
+  const t = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' }), md = t.slice(5), y = +t.slice(0, 4);
+  return S.acts.filter(a => a.date && +a.date.slice(0, 4) < y && (!a.dateEnd || a.dateEnd.slice(0, 4) === a.date.slice(0, 4)) && a.date.slice(5) <= md && md <= (a.dateEnd || a.date).slice(5))
+    .sort((a, b) => b.date.localeCompare(a.date)).map(a => ({ a, n: y - +a.date.slice(0, 4) }));
+};
+const sec = (t, href, body) => `<section class="hsec"><div class="hs"><h2>${t}</h2>${href ? `<a href="${href}">ดูทั้งหมด →</a>` : ''}</div>${body}</section>`;
 function home() {
   const L = [...S.acts].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.name || '').localeCompare(b.name || '', 'th'));
   if (!L.length) { main.innerHTML = '<p class="mut c" style="margin-top:96px">ยังไม่มีกิจกรรม</p>'; return; }
-  const f = L[0];
-  main.innerHTML = `<section class="c-intro"><div><h1>กิจกรรมล่าสุด</h1><p>${L.length} กิจกรรม${f.date ? ' · อัปเดตล่าสุด ' + esc(fmtR(f)) : ''}</p></div><button class="btn line" data-a="face">${FACE}ค้นหาภาพของฉันด้วยใบหน้า</button></section>`
-    + pcCard(f, 1)
-    + monthGroups(L.slice(1, 13))
+  const f = L[0], P = pgList().slice(0, 16), Y = lastYears();
+  main.innerHTML = `<section class="c-intro"><div><h1>ภาพแห่งความทรงจำ</h1><p>${L.length} กิจกรรม${f.date ? ' · อัปเดตล่าสุด ' + esc(fmtR(f)) : ''}</p></div><button class="btn line" data-a="face">${FACE}ค้นหาภาพของฉันด้วยใบหน้า</button></section>`
+    + sec('อัลบั้มใหม่', '#activities', `<div class="pol-wall">${polList(L.slice(0, 8))}</div>`)
+    + (P.length ? sec('ช่างภาพ', '#photographers', `<div class="hrow pgr">${P.map(u => `<a href="#pg-${encodeURIComponent(u.email)}">${uAv(u)}<b>${esc(u.name || u.email.split('@')[0])}</b><small>${u.albums} อัลบั้ม</small></a>`).join('')}</div>`) : '')
+    + (Y.length ? sec('วันนี้เมื่อปีก่อน', '', `<div class="ty-list">${Y.map(({ a, n }) => `<a class="ty" href="#act-${a.id}"><span class="pw">${a.coverId ? lazy(a.coverId) : '<span class="ph"></span>'}</span><span class="ty-t"><small>${n} ปีที่แล้ว</small><b>${esc(a.name)}</b><i>${esc(fmtR(a))} · ${a.count || 0} ภาพ</i></span></a>`).join('')}</div>`) : '')
+    + (L.length > 8 ? sec('อัลบั้มอื่น ๆ', '', '') + monthGroups(L.slice(8, 20)) : '')
     + '<div class="c" style="margin:36px 0 40px"><a class="btn line" href="#activities">ดูกิจกรรมทั้งหมด</a></div>';
   watch();
 }
@@ -194,7 +307,7 @@ function activities() {
   main.innerHTML = hero('กิจกรรม', 'ภาพทั้งหมด เรียงจากล่าสุด', 1)
     + '<div class="row" style="margin-bottom:16px"><button class="btn" data-a="face">ค้นหาภาพของฉันด้วยใบหน้า</button><input id="q" type="search" placeholder="ค้นหากิจกรรมหรือภาพ" aria-label="ค้นหา"></div>'
     + `<div class="row sortbar" style="margin-bottom:28px"><span class="mut">เรียงลำดับ</span><div class="seg" role="group" aria-label="เรียงลำดับอัลบั้ม">${SORTS.map(([k, t]) => `<button type="button" class="${S.sort === k ? 'on' : ''}" aria-pressed="${S.sort === k}" data-a="sort" data-id="${k}">${t}</button>`).join('')}</div></div><div id="g"></div>`;
-  grid(''); $('#q').oninput = e => grid(e.target.value);
+  grid(''); pills(); $('#q').oninput = debounce(() => { const q = $('#q'); if (q) grid(q.value); });
 }
 async function photoHits(q) {
   const k = S.gk = (S.gk || 0) + 1, ql = q.toLowerCase();
@@ -213,15 +326,18 @@ function grid(q) {
   watch(); if (q) photoHits(q);
 }
 const photos = list => list.length ? '<div class="grid">' + list.map((p, i) => `<div class="card" data-a="lb" data-i="${i}">${lazy(p.id)}</div>`).join('') + '</div>' : '<p class="mut c">ไม่พบภาพ</p>';
+const albumPhotos = id => S.photos.filter(p => p.activityId === id).sort((x, y) => (x.createdTime || '').localeCompare(y.createdTime || '') || (x.name || '').localeCompare(y.name || ''));
 async function act(raw) {
   const [id, day = ''] = raw.split('~'), a = S.acts.find(x => x.id === id); if (!a) return go('home');   // #act-ID หรือ #act-ID~2026-11-04 (เฉพาะวันนั้น)
   S.edit = false; S.pick = new Set(); S.df = S.dt = '';
-  main.innerHTML = bar() + hero(esc(a.name), [fmtR(a), 'กำลังโหลดภาพ...'].filter(Boolean).join(' · '), 1);
-  const all = (await loadPhotos()).filter(p => p.activityId === id).sort((x, y) => (x.createdTime || '').localeCompare(y.createdTime || '') || (x.name || '').localeCompare(y.name || ''));
+  if (S.photos) { S.alb = { a, all: albumPhotos(id), day }; return album(); }   // มีข้อมูลในเครื่องแล้ว: วาดครั้งเดียวทันที ไม่ผ่านหน้า "กำลังโหลด"
+  main.innerHTML = bar() + hero(esc(a.name), [fmtR(a), 'กำลังโหลดภาพ...'].filter(Boolean).join(' · '), 1) + '<div class="grid">' + '<div class="sk"></div>'.repeat(12) + '</div>';
+  await loadPhotos();
   if (location.hash !== '#act-' + raw) return;
-  S.alb = { a, all, day }; album();
+  S.alb = { a, all: albumPhotos(id), day }; album(true);
 }
-function album() {
+const albSub = (a, day, n, hid) => [day ? `${a.date && day >= a.date && day <= (a.dateEnd || a.date) ? 'วันที่ ' + dayNo(a, day) + ' · ' : ''}${WDS[dow(day)]} ${sday(day)} ${pd(day).y}` : fmtR(a), n + ' ภาพ' + (S.edit && hid ? ` (ซ่อน ${hid})` : '')].filter(Boolean).join(' · ');
+function album(fresh) {
   const { a, all, day } = S.alb, vis = S.edit ? all : all.filter(shown), list = day ? vis.filter(p => pday(p) === day) : vis; S.list = list;
   const dk = [...new Set(vis.map(pday).filter(Boolean))].sort();
   const tabs = rng(a) && dk.length > 1 ? `<nav class="dtabs" aria-label="เลือกวัน"><a href="#act-${a.id}" class="${day ? '' : 'on'}">ทุกวัน<small>${vis.length}</small></a>${dk.map(k => `<a href="#act-${a.id}~${k}" class="${day === k ? 'on' : ''}">${k >= a.date && k <= a.dateEnd ? 'วันที่ ' + dayNo(a, k) + ' · ' : ''}${WDS[dow(k)]} ${sday(k)}<small>${vis.filter(p => pday(p) === k).length}</small></a>`).join('')}</nav>` : '';
@@ -234,8 +350,23 @@ function album() {
   const pgs = (a.photographers || []).map(pf);
   const pgHtml = pgs.length || S.admin ? `<div class="pgs"><span class="mut">ถ่ายภาพโดย</span>${pgs.length ? pgs.map(x => `<a class="pg" href="#pg-${encodeURIComponent(x.email)}" title="ดูอัลบั้มทั้งหมดของ ${esc(x.name || x.email)}">${uAv(x)}${esc(x.name || x.email)}</a>`).join('') : '<span class="mut">ยังไม่ระบุช่างภาพ</span>'}${S.admin ? `<button class="btn line sm" data-a="pgm" data-id="${a.id}">เลือกช่างภาพ</button>` : ''}</div>` : '';
   const body = !S.edit ? photos(list) : list.length ? '<div class="grid">' + list.map(p => `<div class="card pk${p.hidden ? ' hid' : ''}${S.pick.has(p.id) ? ' on' : ''}" data-a="asel" data-pid="${p.id}" title="${esc(pday(p))}">${lazy(p.id)}<span class="ck" aria-hidden="true"></span></div>`).join('') + '</div>' : '<p class="mut c">ไม่พบภาพ</p>';
-  main.innerHTML = bar(add) + hero(esc(a.name), [day ? `${a.date && day >= a.date && day <= (a.dateEnd || a.date) ? 'วันที่ ' + dayNo(a, day) + ' · ' : ''}${WDS[dow(day)]} ${sday(day)} ${pd(day).y}` : fmtR(a), list.length + ' ภาพ' + (S.edit && hid ? ` (ซ่อน ${hid})` : '')].filter(Boolean).join(' · '), 1) + pgHtml + tabs + ebar + body;
-  watch(); editStat();
+  main.innerHTML = bar(add) + hero(esc(a.name), albSub(a, day, list.length, hid), 1) + pgHtml + tabs + ebar + '<div id="abody">' + body + '</div>';
+  pills(); watch(); editStat(); if (fresh) fadeMain('fade');
+}
+function albumSwap(h) {   // v25: กดแท็บวัน = แถบสีเลื่อนไปที่แท็บใหม่ + เปลี่ยนเฉพาะภาพกับตัวเลขใต้ชื่อ (ส่วนหัว/ช่างภาพ/แท็บอยู่กับที่ ไม่กระพริบ)
+  if (!h.startsWith('act-') || !S.alb || S.edit || !S.photos) return false;
+  const [id, day = ''] = h.slice(4).split('~'), { a, all } = S.alb, bar = main.querySelector('.dtabs'), body = $('#abody');
+  if (id !== a.id || !bar || !body) return false;
+  const links = [...bar.querySelectorAll(':scope>a')], to = links.findIndex(x => x.getAttribute('href') === '#act-' + a.id + (day ? '~' + day : '')), from = links.findIndex(x => x.classList.contains('on'));
+  if (to < 0) return false;
+  const vis = all.filter(shown), list = day ? vis.filter(p => pday(p) === day) : vis;
+  S.alb.day = day; S.list = list; S.df = S.dt = ''; S.pick = new Set();
+  links.forEach((x, i) => x.classList.toggle('on', i === to)); tabPill(bar, true);
+  const sub = main.querySelector('.hero p'); if (sub) sub.textContent = albSub(a, day, list.length, 0);
+  swapPane(body, photos(list), Math.sign(to - from)); watch();
+  const top = bar.getBoundingClientRect().top, hh = (document.querySelector('header')?.offsetHeight || 0) + 8;
+  if (top < hh) scrollBy(0, top - hh);   // เลื่อนลงมาลึกแล้ว: พาแท็บกลับมาอยู่ใต้แถบบน
+  return true;
 }
 function editStat() {
   const c = $('#ecnt'); if (!c) return;
@@ -273,18 +404,21 @@ main.addEventListener('change', e => {
 });
 
 // ---------- ช่างภาพ: หน้ารวมอัลบั้มของช่างภาพคนหนึ่ง + หน้าต่างเลือกช่างภาพของกิจกรรม ----------
-// รายชื่อช่างภาพทั้งหมด (รวมจากช่างภาพที่ระบุไว้ในแต่ละกิจกรรม) เป็นการ์ดใหญ่ รูปโปรไฟล์ + ชื่อ
-function photographers() {
+// รายชื่อช่างภาพทั้งหมด เป็นการ์ดใหญ่ รูปโปรไฟล์ + ชื่อ
+const pgList = () => {   // ช่างภาพทั้งหมดที่ระบุไว้ในอัลบั้ม พร้อมจำนวนอัลบั้ม/ภาพ (ใช้ชื่อ/รูปที่ตั้งเองถ้ามี)
   const m = new Map();
   S.acts.forEach(a => (a.photographers || []).map(pf).forEach(x => {
     if (!x.email) return;
     const r = m.get(x.email) || { ...x, albums: 0, photos: 0 };
     if (!r.photo && x.photo) r.photo = x.photo;
-    r.albums++; r.photos += a.count || 0; m.set(x.email, r);
+    r.albums++; r.photos += a.count || 0; (r.last = r.last || []).push(a); m.set(x.email, r);
   }));
-  const L = [...m.values()].sort((a, b) => b.albums - a.albums || (a.name || a.email).localeCompare(b.name || b.email, 'th'));
+  return [...m.values()].sort((a, b) => b.albums - a.albums || (a.name || a.email).localeCompare(b.name || b.email, 'th'));
+};
+function photographers() {
+  const L = pgList();
   main.innerHTML = hero('ช่างภาพ', L.length ? `${L.length} คน · เลือกเพื่อดูอัลบั้มทั้งหมดที่ช่างภาพถ่าย` : 'ยังไม่มีช่างภาพ', 1)
-    + (L.length ? `<div class="pg-grid">${L.map(u => `<a class="pg-card" href="#pg-${encodeURIComponent(u.email)}">${uAv(u)}<h3>${esc(u.name || u.email.split('@')[0])}</h3><p>${u.albums} อัลบั้ม · ${u.photos} ภาพ</p></a>`).join('')}</div>` : '<p class="mut c">ยังไม่มีการระบุช่างภาพในอัลบั้มใด ๆ</p>');
+    + (L.length ? `<div class="pg-list">${L.map((u, i) => `<a class="pg-row" href="#pg-${encodeURIComponent(u.email)}"><span class="pg-n">${String(i + 1).padStart(2, '0')}</span><span class="pg-av">${uAv(u)}</span><span class="pg-t"><b>${esc(u.name || u.email.split('@')[0])}</b><small>ล่าสุด · ${esc([...u.last].sort(byNew).slice(0, 2).map(a => a.name).join(', '))}</small></span><span class="pg-c"><b>${(u.photos || 0).toLocaleString('th-TH')}</b><small>${u.albums} อัลบั้ม · ภาพ</small></span></a>`).join('')}</div>` : '<p class="mut c">ยังไม่มีการระบุช่างภาพในอัลบั้มใด ๆ</p>');   // v26: รายชื่อแบบสารบัญ ไม่ใช้การ์ดรูป
 }
 function photographer(raw) {
   let email = raw; try { email = decodeURIComponent(raw); } catch {}
@@ -331,19 +465,34 @@ async function savePG(b) {
 addEventListener('keydown', e => { if (e.key === 'Escape') closePG(); });
 
 // ---------- ดูภาพเต็ม ----------
-async function lb(i) {
-  const n = S.list.length; if (!n) return; S.li = (i + n) % n; const p = S.list[S.li], k = ++S.lk, im = $('#lbImg'), d = $('#dl');
-  $('#lb').classList.add('on'); $('#lbn').textContent = `${S.li + 1} / ${n}`; d.removeAttribute('href');
-  im.classList.remove('swap'); void im.offsetWidth; im.classList.add('swap');
+async function lb(i, dir = 0) {
+  const n = S.list.length; if (!n) return; S.li = (i + n) % n;
+  const p = S.list[S.li], k = ++S.lk, im = $('#lbImg'), d = $('#dl'), box = $('#lb'), was = box.classList.contains('on');
+  box.classList.add('on'); $('#lbn').textContent = `${S.li + 1} / ${n}`; d.removeAttribute('href');
+  let shown = false;
+  const put = u => {   // ใส่ภาพ + เล่นอนิเมชันเข้าครั้งเดียวต่อการเปลี่ยนภาพ (หลังภาพพร้อมแล้ว จึงไม่กระพริบภาพเก่า)
+    im.src = u; im.style.opacity = '';
+    if (shown) return; shown = true;
+    if (was && !REDUCE.matches && im.animate) im.animate(dir ? [{ opacity: 0, transform: `translateX(${dir * 32}px) scale(.98)` }, { opacity: 1, transform: 'none' }] : [{ opacity: 0 }, { opacity: 1 }], { duration: 280, easing: 'cubic-bezier(.22,.8,.2,1)' });
+  };
+  const ready = async size => {   // โหลด + ถอดรหัสให้เสร็จก่อนค่อยสลับ
+    const u = await img(p.id, size); if (k !== S.lk) return null;
+    try { const t = new Image(); t.src = u; await t.decode(); } catch {}
+    return k === S.lk ? u : null;
+  };
+  const th = cache.get(p.id + 'thumb');
+  if (th) put(th); else im.style.opacity = 0;   // มีภาพย่อในเครื่องแล้วโชว์ทันที ไม่งั้นซ่อนภาพเก่าไว้
   try {
-    im.src = await img(p.id, 'mid'); if (k !== S.lk) return;
-    const u = await img(p.id, 'full'); if (k !== S.lk) return;
+    const m = await ready('mid'); if (!m) return; put(m);
+    if (n > 1) [1, -1].forEach(j => { const q = S.list[(S.li + j + n) % n]; if (q && q.id !== p.id) img(q.id, 'mid').catch(() => {}); });   // โหลดภาพข้างเคียงรอไว้
+    await sleep(240); if (k !== S.lk) return;   // เปิดรัวๆ ไม่ต้องโหลดภาพเต็มของทุกภาพ
+    const u = await ready('full'); if (!u) return;
     im.src = u; d.href = u; d.download = p.name;
   } catch {}
 }
-addEventListener('keydown', e => { if (!$('#lb').classList.contains('on')) return; if (e.key === 'ArrowLeft') lb(S.li - 1); if (e.key === 'ArrowRight') lb(S.li + 1); if (e.key === 'Escape') $('#lb').classList.remove('on'); });
-let tx = 0; $('#lb').addEventListener('touchstart', e => tx = e.touches[0].clientX, { passive: true });
-$('#lb').addEventListener('touchend', e => { const d = e.changedTouches[0].clientX - tx; if (Math.abs(d) > 50) lb(S.li + (d < 0 ? 1 : -1)); });
+addEventListener('keydown', e => { if (!$('#lb').classList.contains('on')) return; if (e.key === 'ArrowLeft') lb(S.li - 1, -1); if (e.key === 'ArrowRight') lb(S.li + 1, 1); if (e.key === 'Escape') $('#lb').classList.remove('on'); });
+let tx = 0, ty = 0; $('#lb').addEventListener('touchstart', e => { tx = e.touches[0].clientX; ty = e.touches[0].clientY; }, { passive: true });
+$('#lb').addEventListener('touchend', e => { const dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty; if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.3) lb(S.li + (dx < 0 ? 1 : -1), dx < 0 ? 1 : -1); });
 
 // ---------- ค้นหาด้วยใบหน้า ----------
 const FACE_JS = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js';
@@ -415,13 +564,17 @@ function th() {
 }
 // เลือก "วันของภาพ" ตอนอัปโหลด (เฉพาะกิจกรรมหลายวัน): ตามวันที่อัปโหลด · ระบุวัน · รวมทั้งหมด
 const daysOf = a => { const L = []; for (let d = new Date(a.date + 'T00:00:00'); L.length < 40; d.setDate(d.getDate() + 1)) { const k = ymd(d.getFullYear(), d.getMonth(), d.getDate()); if (k > a.dateEnd) break; L.push(k); } return L; };
+function dayHint(a, v) {
+  const n = k => a.dayStats?.[k]?.count || 0;
+  return v === 'all' ? `ภาพจะอยู่ในอัลบั้มรวม ไม่ถูกแยกเป็นรายวัน · <a href=\"#act-${a.id}\">ดูอัลบั้มรวมทั้งหมด</a>`
+    : v ? `ภาพที่อัปโหลดจะอยู่ใน <b>วันที่ ${dayNo(a, v)}</b> (${WDS[dow(v)]} ${sday(v)}) · <a href=\"#act-${a.id}~${v}\">ดูภาพวันนี้ (${n(v)} ภาพ)</a>`
+    : `ระบบจัดภาพเข้าวันตามเวลาที่อัปโหลดจริง (เหมาะกับอัปโหลดในวันงาน) · <a href=\"#act-${a.id}\">ดูอัลบั้มทั้งหมด</a>`;
+}
 function dayPickHtml(a) {
   if (!rng(a)) { S.upDay = ''; return ''; }
   const D = daysOf(a), v = S.upDay = D.includes(S.upDay) || S.upDay === 'all' ? S.upDay : '', n = k => a.dayStats?.[k]?.count || 0;
   const chip = (k, t, c) => `<button type=\"button\" class=\"${v === k ? 'on' : ''}\" aria-pressed=\"${v === k}\" data-a=\"upday\" data-id=\"${k}\">${t}${c == null ? '' : `<small>${c}</small>`}</button>`;
-  const hint = v === 'all' ? `ภาพจะอยู่ในอัลบั้มรวม ไม่ถูกแยกเป็นรายวัน · <a href=\"#act-${a.id}\">ดูอัลบั้มรวมทั้งหมด</a>`
-    : v ? `ภาพที่อัปโหลดจะอยู่ใน <b>วันที่ ${dayNo(a, v)}</b> (${WDS[dow(v)]} ${sday(v)}) · <a href=\"#act-${a.id}~${v}\">ดูภาพวันนี้ (${n(v)} ภาพ)</a>`
-    : `ระบบจัดภาพเข้าวันตามเวลาที่อัปโหลดจริง (เหมาะกับอัปโหลดในวันงาน) · <a href=\"#act-${a.id}\">ดูอัลบั้มทั้งหมด</a>`;
+  const hint = dayHint(a, v);
   return `<div class=\"dsel\" id=\"dsel\"><b>วันของภาพที่จะอัปโหลด</b><div class=\"dtabs\" role=\"group\" aria-label=\"เลือกวันของภาพ\">${chip('', 'ตามวันที่อัปโหลด')}${D.map(k => chip(k, `วันที่ ${dayNo(a, k)} · ${WDS[dow(k)]} ${sday(k)}`, n(k))).join('')}${chip('all', 'รวมทั้งหมด')}</div><p class=\"mut\">${hint}</p></div>`;
 }
 function s2() {
@@ -431,7 +584,7 @@ function s2() {
 ${dayPickHtml(a)}<label class="drop" id="dz"><input type="file" id="fi" accept="image/*" multiple hidden><b>ลากรูปมาวางที่นี่</b><span>หรือกดเพื่อเลือกไฟล์ (ไม่เกิน 30 MB ต่อรูป)</span></label>
 <p class="mut" id="sm" style="margin:10px 0 0"></p><div class="th" id="th"></div>
 <div class="foot"><button class="btn line" data-a="to1">← ย้อนกลับ</button><button class="btn" id="nx" data-a="to3">เลือกรูปก่อน</button></div>`;
-  const dz = $('#dz'); dz.ondragover = e => { e.preventDefault(); dz.classList.add('on'); }; dz.ondragleave = () => dz.classList.remove('on');
+  pills($('#p')); const dz = $('#dz'); dz.ondragover = e => { e.preventDefault(); dz.classList.add('on'); }; dz.ondragleave = () => dz.classList.remove('on');
   dz.ondrop = e => { e.preventDefault(); dz.classList.remove('on'); addFiles(e.dataTransfer.files); };
   $('#fi').onchange = e => { addFiles(e.target.files); e.target.value = ''; }; th();
 }
@@ -530,17 +683,22 @@ async function settings() {
 }
 const userList = () => { const { U, staff } = S.sd, L = U.filter(u => uMatch(u, S.us)); return L.map(u => uRow(u, staff.has(u.email) ? '<small class="tag">เจ้าหน้าที่</small>' : '')).join('') || '<p class="mut">ไม่พบผู้ใช้งาน</p>'; };
 const pickList = () => { const { U, staff } = S.sd, L = U.filter(u => !staff.has(u.email) && uMatch(u, S.ps)); return L.map(u => uRow(u, `<button class="btn sm" data-a="addstaff" data-id="${esc(u.email)}">ตั้งเป็นเจ้าหน้าที่</button>`)).join('') || `<p class="mut">${S.ps.trim() ? 'ไม่พบผู้ใช้งานที่ค้นหา' : 'ผู้ใช้งานทุกคนเป็นเจ้าหน้าที่แล้ว'}</p>`; };
-function settingsView() {
+function settingsPane() {
   const { U, staff } = S.sd, tab = S.stab, byMail = new Map(U.map(u => [u.email, u]));
-  const tabs = [['users', `ผู้ใช้งาน (${U.length})`], ['staff', `เจ้าหน้าที่ (${staff.size})`]];
-  const pane = tab === 'users'
+  return tab === 'users'
     ? `<section class="panel"><b>ผู้ใช้งานทั้งหมด</b><div class="row" style="margin-top:12px"><input id="usq" type="search" placeholder="ค้นหาชื่อหรืออีเมล" aria-label="ค้นหาผู้ใช้งาน" value="${esc(S.us)}"></div><div class="ul scroll" id="ul">${userList()}</div></section>`
     : `<section class="panel"><b>เจ้าหน้าที่ปัจจุบัน</b><p class="mut" style="margin:4px 0 0">สร้างกิจกรรม อัปโหลดภาพ ซ่อนภาพ และเข้าหน้าตั้งค่าได้</p><div class="ul">${[...staff].map(([e, m]) => uRow(byMail.get(e) || { email: e }, m ? '<small class="mut">ผู้ดูแลหลัก</small>' : `<button class="btn line sm" data-a="rmstaff" data-id="${esc(e)}">ลบ</button>`)).join('')}</div></section>`
     + `<section class="panel"><b>เพิ่มเจ้าหน้าที่</b><p class="mut" style="margin:4px 0 0">เลือกจากรายชื่อผู้ใช้งานที่เคยเข้าสู่ระบบแล้ว</p><div class="row" style="margin-top:12px"><input id="psq" type="search" placeholder="ค้นหาชื่อหรืออีเมล" aria-label="ค้นหาผู้ใช้งาน" value="${esc(S.ps)}"></div><div class="ul scroll" id="pl">${pickList()}</div></section>`;
+}
+const STABS = ['users', 'staff'];
+function settingsView() {
+  const { U, staff } = S.sd, tab = S.stab, tabs = [['users', `ผู้ใช้งาน (${U.length})`], ['staff', `เจ้าหน้าที่ (${staff.size})`]];
   main.innerHTML = hero('ตั้งค่า', 'ผู้ใช้งาน เจ้าหน้าที่ และบัญชี', 1) + meHtml()
-    + `<div class="row" style="margin:20px 0"><div class="seg" role="tablist" aria-label="หมวดการตั้งค่า">${tabs.map(([k, t]) => `<button type="button" role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" data-a="stab" data-id="${k}">${t}</button>`).join('')}</div></div>` + pane
+    + `<div class="row" style="margin:20px 0"><div class="seg" role="tablist" aria-label="หมวดการตั้งค่า">${tabs.map(([k, t]) => `<button type="button" role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" data-a="stab" data-id="${k}">${t}</button>`).join('')}</div></div>` + '<div id="spane">' + settingsPane() + '</div>'
     + `<section class="panel row"><span class="ut">บัญชีของคุณ<small class="mut">${esc(S.user.email)}</small></span><button class="btn line" data-a="logout">ออกจากระบบ</button></section>`;
-  meBind();
+  meBind(); pills(); bindPane();
+}
+function bindPane() {
   const a = $('#usq'), b = $('#psq');
   if (a) a.oninput = e => { S.us = e.target.value; $('#ul').innerHTML = userList(); };
   if (b) b.oninput = e => { S.ps = e.target.value; $('#pl').innerHTML = pickList(); };
@@ -552,12 +710,15 @@ document.addEventListener('click', async e => {
   else if (k === 'sort') {
     S.sort = id; b.parentElement.querySelectorAll('button').forEach(x => { const on = x.dataset.id === id; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
     const h = $('.hero p'); if (h) h.textContent = id === 'az' ? 'ภาพทั้งหมด เรียงตามตัวอักษร' : 'ภาพทั้งหมด เรียงจากล่าสุด';
-    grid($('#q') ? $('#q').value : '');
+    grid($('#q') ? $('#q').value : ''); tabPill(b.parentElement, true); enter($('#g'), id === 'az' ? 1 : -1);
   }
-  else if (k === 'lb') lb(+b.dataset.i); else if (k === 'prev') lb(S.li - 1); else if (k === 'next') lb(S.li + 1);
+  else if (k === 'lb') lb(+b.dataset.i); else if (k === 'prev') lb(S.li - 1, -1); else if (k === 'next') lb(S.li + 1, 1);
   else if (k === 'lbx') $('#lb').classList.remove('on');
   else if (k === 'add') { if (S.sel !== id) S.upDay = ''; S.sel = id; S.step = 2; S.files = []; go('manage'); }
-  else if (k === 'upday') { S.upDay = id; const a = S.acts.find(x => x.id === S.sel); if (a && $('#dsel')) { $('#dsel').outerHTML = dayPickHtml(a); boing($('#dsel .on')); } }
+  else if (k === 'upday') {   // v25: เลื่อนแถบสี + เปลี่ยนแค่คำอธิบายใต้แท็บ
+    S.upDay = id; const a = S.acts.find(x => x.id === S.sel), bar = $('#dsel .dtabs');
+    if (a && bar) { bar.querySelectorAll('button').forEach(x => { const on = x.dataset.id === id; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }); tabPill(bar, true); const p = $('#dsel>p'); if (p) p.innerHTML = dayHint(a, id); }
+  }
   else if (k === 'pick') { if (S.sel !== id) S.upDay = ''; S.sel = id; list(); boing($('#ls .opt.on')); }
   else if (k === 'new') { S.nw = !S.nw; s1(); }
   else if (k === 'mk') {
@@ -579,7 +740,11 @@ document.addEventListener('click', async e => {
   }
   else if (k === 'cok') { S.cal.open = false; $('#calw').classList.add('hide'); }
   else if (k === 'logout') signOut(auth);
-  else if (k === 'stab') { S.stab = id; settingsView(); boing(main.querySelector('.seg .on')); }
+  else if (k === 'stab') {   // v25: เลื่อนแถบสี + เปลี่ยนเฉพาะรายการด้านล่าง (ไม่วาดทั้งหน้า)
+    if (S.stab === id || !$('#spane')) return; const dir = STABS.indexOf(id) - STABS.indexOf(S.stab); S.stab = id;
+    b.parentElement.querySelectorAll('button').forEach(x => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-selected', on); });
+    tabPill(b.parentElement, true); swapPane($('#spane'), settingsPane(), dir); bindPane();
+  }
   else if (k === 'addstaff') {
     const m = String(id || '').toLowerCase(), u = S.sd?.U.find(x => x.email === m);
     if (!u || (DOMAIN && !m.endsWith('@' + DOMAIN))) return toast('เลือกจากรายชื่อผู้ใช้งาน');
@@ -631,3 +796,33 @@ document.addEventListener('click', async e => {
     S.ix = false; faceStat();
   }
 });
+
+// ---------- v27: พื้นหลังขยับ (ตามเมาส์/เลื่อนหน้า · กระเพื่อมตอนกด · ขยับตอนเปลี่ยนหน้า) ----------
+(() => {
+  const fx = document.getElementById('bgfx');
+  if (!fx || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  const blobs = [...fx.querySelectorAll('i')];
+  const K = [1, -.8, .6, -1.1];            // แต่ละก้อนขยับไม่เท่ากัน ให้ดูมีมิติ
+  let nx = 0, ny = 0, kx = 0, ky = 0, raf = 0, kt = 0;
+  const apply = () => {
+    raf = 0;
+    const sy = Math.min(scrollY, 4000) * .05;      // เลื่อนหน้าแล้วพื้นหลังเลื่อนช้ากว่าเนื้อหา
+    blobs.forEach((b, i) => {
+      b.style.setProperty('--x', ((nx * 36 + kx) * K[i]).toFixed(1) + 'px');
+      b.style.setProperty('--y', ((ny * 36 + ky) * K[i] - sy * K[i]).toFixed(1) + 'px');
+    });
+  };
+  const ask = () => { if (!raf) raf = requestAnimationFrame(apply); };
+  const kick = (x, y, power) => {                  // ผลักก้อนแสงไปทางจุดที่กด แล้วค่อยๆ คืนตัว
+    kx = (x / innerWidth * 2 - 1) * power; ky = (y / innerHeight * 2 - 1) * power; ask();
+    clearTimeout(kt); kt = setTimeout(() => { kx = ky = 0; ask(); }, 650);
+  };
+  addEventListener('pointermove', e => { if (e.pointerType === 'touch') return; nx = e.clientX / innerWidth * 2 - 1; ny = e.clientY / innerHeight * 2 - 1; ask(); }, { passive: true });
+  addEventListener('scroll', ask, { passive: true });
+  addEventListener('pointerdown', e => {
+    kick(e.clientX, e.clientY, 150);
+    const r = document.createElement('b'); r.style.left = e.clientX + 'px'; r.style.top = e.clientY + 'px';
+    fx.appendChild(r); r.addEventListener('animationend', () => r.remove());
+  }, { passive: true });
+  addEventListener('hashchange', () => kick(Math.random() * innerWidth, Math.random() * innerHeight, 170));
+})();

@@ -5,11 +5,11 @@
 body{margin:0;background:var(--bg);color:var(--fg);font:300 16px/1.5 Prompt,Inter,system-ui,sans-serif}
 body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--bg);z-index:20}
 header{position:sticky;top:env(safe-area-inset-top,0px);z-index:10;display:flex;align-items:center;gap:8px;padding:10px clamp(16px,4vw,40px);background:var(--bg);border-bottom:1px solid var(--line)}
-.logo{flex:1;font:700 20px Inter,Prompt,sans-serif;letter-spacing:-.02em;color:inherit;text-decoration:none}.logo b{font-weight:500;opacity:.5}
+.sbx-logo{--sbx-page-bg:var(--bg);margin-right:auto}
 .btn{font:400 14px Prompt,sans-serif;border:1px solid var(--fg);background:var(--fg);color:var(--bg);padding:10px 18px;border-radius:999px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;min-height:44px}
 .btn.line{background:transparent;color:var(--fg);border-color:var(--line)}.btn:disabled{opacity:.35;cursor:not-allowed}.btn,.opt,.card{transition:transform .4s var(--sp),background-color .2s,border-color .2s,box-shadow .2s}@media(hover:hover){.btn:hover:not(:disabled){transform:translateY(-2px)}}.btn:active:not(:disabled),.opt:active,.card:active{transform:scale(.92);transition-duration:.1s}
 .btn:focus-visible,input:focus-visible,.opt:focus-visible,.drop:focus-within{outline:2px solid var(--fg);outline-offset:2px}
-main{max-width:1200px;margin:auto;padding:0 clamp(16px,4vw,40px) 48px}
+main{max-width:none;margin:0 auto;padding:0 clamp(16px,4vw,40px) 48px}
 .hero{padding:clamp(36px,8vw,88px) 0 clamp(20px,4vw,40px)}.hero.s{padding:clamp(20px,4vw,36px) 0 20px}
 .hero h2{margin:0 0 10px;font-weight:500;font-size:clamp(28px,6vw,56px);line-height:1.2;letter-spacing:-.02em}.hero.s h2{font-size:clamp(24px,4vw,36px)}
 .hero p{margin:0 0 22px;color:var(--mut)}.hero.s p{margin:0}.mut{color:var(--mut)}
@@ -66,14 +66,10 @@ footer{padding:24px;text-align:center;font-size:12px;color:var(--mut);border-top
 .nav-item.on .ni{animation:ni-hop .45s var(--sp)}.nav-item.on .t{animation:ni-pop .5s var(--sp) .08s both}
 @keyframes ni-hop{0%{transform:translateY(0)}40%{transform:translateY(-3px) scale(1.08)}100%{transform:none}}
 @keyframes ni-pop{from{transform:scale(0)}to{transform:scale(1)}}
-main.view-up{animation:v-up .22s ease-out}main.view-fwd{animation:v-fwd .2s var(--ease)}main.view-back{animation:v-back .2s var(--ease)}
-@keyframes v-up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-@keyframes v-fwd{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
-@keyframes v-back{from{opacity:0;transform:translateX(-24px)}to{opacity:1;transform:none}}
 .sk{aspect-ratio:4/5;border-radius:18px;background:linear-gradient(100deg,var(--card) 30%,color-mix(in srgb,var(--card),var(--fg) 9%) 50%,var(--card) 70%) 0 0/200% 100%;animation:sk 1.3s linear infinite}
 @keyframes sk{to{background-position:-200% 0}}
 @media(max-width:700px){
-header{justify-content:center}.logo{flex:0 0 auto}
+header{justify-content:center}.sbx-logo{margin-right:0}
 .nav{position:fixed;z-index:30;left:12px;right:12px;bottom:calc(8px + env(safe-area-inset-bottom,0px));padding:4px;border-radius:26px;background:color-mix(in srgb,var(--bg) 62%,transparent);-webkit-backdrop-filter:blur(24px) saturate(1.6);backdrop-filter:blur(24px) saturate(1.6);box-shadow:0 10px 30px #0003}
 .nav-item{flex:1;flex-direction:column;justify-content:center;gap:0;min-height:62px;padding:6px 2px;font-size:11.5px;font-weight:500;border-radius:22px}
 .nav-pill{border-radius:22px}.ni-w{width:40px;height:34px}
@@ -86,7 +82,6 @@ header{justify-content:center}.logo{flex:0 0 auto}
 :root[data-theme=light]{--bg:#fff;--fg:#0a0a0a;--mut:#74746f;--line:#e8e8e6;--card:#f1f1ef}
 body{font:300 15px/1.6 Inter,Prompt,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 header{background:color-mix(in srgb,var(--bg) 72%,transparent);-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);border-bottom:0;padding-block:12px}
-.logo{font:600 13px Inter,sans-serif;letter-spacing:.22em;text-transform:uppercase}.logo b{font-weight:300;opacity:.6}
 .btn{font:500 13px Inter,Prompt,sans-serif;letter-spacing:.02em;padding:10px 22px;border-radius:999px;border:1px solid var(--fg)}
 .btn.line{border-color:color-mix(in srgb,var(--fg) 26%,transparent)}
 @media(hover:hover){.btn:hover:not(:disabled){transform:none;opacity:.86}.btn.line:hover:not(:disabled){opacity:1;border-color:var(--fg);background:color-mix(in srgb,var(--fg) 8%,transparent)}}
@@ -217,15 +212,6 @@ a,button,.card,.opt,.roll,.drop{touch-action:manipulation}
 .card{transition:transform .5s var(--spring),box-shadow .2s,opacity .25s}
 .btn:active:not(:disabled),.seg button:active,.nav-item:active,.hbtn:active,.opt:active,.roll:active,.cal-g button:active,.th button:active{transform:scale(1.07,.86);transition-duration:.08s}
 .card:active{transform:scale(.97);transition-duration:.08s}
-.boing{animation:boing .62s linear}
-@keyframes boing{
-  0%{transform:scale(1.07,.86)}
-  20%{transform:scale(.9,1.14)}
-  38%{transform:scale(1.07,.93)}
-  56%{transform:scale(.97,1.04)}
-  74%{transform:scale(1.015,.99)}
-  100%{transform:scale(1,1)}
-}
 @keyframes ball{0%{transform:translateY(0) scale(1)}28%{transform:translateY(-6px) scale(.92,1.1)}52%{transform:translateY(0) scale(1.1,.88)}74%{transform:translateY(-2px) scale(.98,1.03)}100%{transform:none}}
 /* แถบเลื่อนของเมนูเด้งเลยตำแหน่งนิดหน่อยแล้วดีดกลับ + ไอคอนกระโดดเหมือนลูกบอล */
 .nav-pill{transition:transform .55s var(--spring),width .45s var(--spring),height .45s var(--spring),opacity .2s}
@@ -372,7 +358,7 @@ a,button,.card,.opt,.roll,.drop{touch-action:manipulation}
 .c-feat .c-dw .c-days{grid-template-columns:1fr}
 
 /* ===== v16 · การ์ดอัลบั้มแบบโปสเตอร์ (แบบ B) ===== */
-.pc-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(16px,2.4vw,28px) clamp(14px,2vw,22px);align-items:start}
+.pc-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,clamp(340px,22vw,440px)),1fr));gap:clamp(22px,2.6vw,36px) clamp(16px,2vw,26px);align-items:start}
 .pc{display:flex;flex-direction:column;gap:10px;min-width:0}
 .pc-cv{position:relative;aspect-ratio:5/4;border-radius:30px;overflow:hidden;background:var(--card);isolation:isolate}
 .pc-img{position:absolute;inset:0;display:block}
@@ -406,3 +392,157 @@ a,button,.card,.opt,.roll,.drop{touch-action:manipulation}
 .pc-feat .pc-when{left:clamp(14px,2vw,24px);top:clamp(14px,2vw,24px)}.pc-feat .pc-cnt{right:clamp(14px,2vw,24px);top:clamp(14px,2vw,24px)}
 .pc-feat .pc-days{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
 @media(max-width:700px){.pc-list{grid-template-columns:1fr}.pc-cv,.pc-feat .pc-cv{aspect-ratio:1/1;border-radius:26px}.pc-when{left:10px;top:10px;padding:8px 13px}.pc-cnt{right:10px;top:10px}.pc-ov{padding:80px 16px 16px}}
+
+/* ===== v17 · หน้าแรก: แถวอัลบั้มใหม่ · ช่างภาพ · วันนี้เมื่อปีก่อน ===== */
+.hs{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:clamp(24px,4vw,40px) 0 14px}
+.hs h2{margin:0;display:flex;align-items:center;gap:10px;font:600 clamp(18px,2vw,22px) Prompt,Inter,sans-serif}
+.hs h2::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--ac);flex:none}
+.hs a{font:500 13px Prompt,Inter,sans-serif;color:var(--mut);text-decoration:none}.hs a:hover{color:var(--fg)}
+.hrow{display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x proximity;padding:2px 2px 14px;margin:0 -2px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.hrow>.pc{flex:0 0 min(84vw,400px);scroll-snap-align:start}
+.hrow.pgr{gap:20px;padding-block:6px 14px}
+.pgr>a{flex:0 0 auto;width:96px;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;color:var(--fg);text-decoration:none;scroll-snap-align:start;transition:transform .45s var(--spring2)}
+.pgr img,.pgr i{width:80px;height:80px;border-radius:50%;object-fit:cover;background:var(--card);display:grid;place-items:center;font:500 30px Prompt,Inter,sans-serif;font-style:normal;margin-bottom:4px;box-shadow:0 0 0 3px var(--bg),0 0 0 5px var(--ac)}
+.pgr b{max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 13px/1.3 Prompt,Inter,sans-serif}
+.pgr small{font:400 11.5px Prompt,Inter,sans-serif;color:var(--mut)}
+@media(hover:hover){.pgr>a:hover{transform:translateY(-3px)}}
+.pgr>a:active{transform:scale(.95);transition-duration:.08s}
+.ty-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+.ty{display:flex;align-items:center;gap:14px;padding:10px;border-radius:24px;background:var(--card);color:var(--fg);text-decoration:none;transition:transform .45s var(--spring2),box-shadow .3s}
+.ty .pw{flex:none;width:84px;height:84px;border-radius:16px}
+.ty-t{min-width:0;display:flex;flex-direction:column;gap:2px;line-height:1.35}
+.ty-t small{align-self:flex-start;padding:1px 10px;border-radius:999px;background:var(--ac);color:var(--ac-ink);font:600 11.5px Prompt,Inter,sans-serif}
+.ty-t b{font:500 15px/1.35 Prompt,Inter,sans-serif;overflow-wrap:anywhere}
+.ty-t i{font:400 12px Prompt,Inter,sans-serif;font-style:normal;color:var(--mut)}
+@media(hover:hover){.ty:hover{transform:translateY(-3px);box-shadow:0 14px 34px rgba(0,0,0,.18)}}
+.ty:active{transform:scale(.98);transition-duration:.1s}
+
+/* ===== v19 · กระดานโพลารอยด์ (พื้นดำ) ===== */
+.pc-pg{flex-wrap:wrap;gap:8px}
+.pc-pgc{display:inline-flex;align-items:center;gap:8px;min-height:36px;max-width:100%;padding:3px 14px 3px 3px;border-radius:999px;background:rgba(255,255,255,.16);color:#fff;text-decoration:none;font:500 13px Prompt,Inter,sans-serif;transition:background-color .2s}
+.pc-pgc>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pc-pgc:hover,.pc-pgc:focus-visible{background:rgba(255,255,255,.3)}
+.pc-pgc .pc-av img,.pc-pgc .pc-av i{width:30px;height:30px;box-shadow:none}
+.pc-more{font:500 12.5px Prompt,Inter,sans-serif;font-style:normal;opacity:.85}
+.pol-wall{margin-top:8px;padding:6px 0 44px}
+.pol-wall .c-mon{display:block;padding:clamp(24px,4vw,44px) 10px 0;font:600 clamp(44px,8vw,96px)/1.15 Prompt,Inter,sans-serif;letter-spacing:-.01em;color:transparent;-webkit-text-stroke:2px color-mix(in srgb,var(--fg) 75%,transparent)}
+.pol-wall .c-mon::before,.pol-wall .c-mon::after{display:none}
+.pol-wall .c-mon small{display:inline;padding:0;background:none;margin-left:14px;font:500 16px Prompt,Inter,sans-serif;letter-spacing:0;-webkit-text-stroke:0;color:var(--mut)}
+.pol-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,clamp(300px,21vw,400px)),1fr));align-items:start;justify-items:center;gap:46px 34px;padding:34px 26px 30px}
+.pol-w{width:100%;max-width:420px;min-width:0}
+.pol{position:relative;padding:14px 14px 14px;background:#fffdf7;color:#23312f;box-shadow:0 14px 30px var(--pol-sh,rgba(60,40,15,.28));transform:rotate(var(--r));transition:transform .45s var(--spring2)}
+@media(hover:hover){.pol:hover,.pol:focus-within{transform:rotate(0) translateY(-8px) scale(1.03);z-index:2}.pol:active{transform:rotate(0) translateY(-4px) scale(.99);transition-duration:.12s}}
+@media(hover:none){.pol:active{transform:rotate(var(--r)) scale(.97);transition-duration:.1s}}
+.pol::before{content:"";position:absolute;top:-12px;left:50%;width:92px;height:26px;margin-left:-46px;background:rgba(255,210,63,.82);transform:rotate(var(--t));z-index:3}
+.pol-ph{position:relative;aspect-ratio:1;overflow:hidden;background:var(--card)}
+.pol-img{position:absolute;inset:0;display:block}
+.pol-img .pw{position:absolute;inset:0}
+.pol-ph .pc-when{left:10px;top:10px;padding:7px 12px;border-radius:16px}
+.pol-ph .pc-when b{font-size:clamp(24px,2.2vw,30px)}
+.pol-ph .pc-cnt{right:10px;top:10px}
+.pol-ph .c-chip{position:absolute;left:10px;bottom:10px;z-index:1}
+.pol-t{display:block;margin-top:12px;font:600 clamp(18px,1.5vw,21px)/1.3 Prompt,Inter,sans-serif;color:inherit;text-decoration:none;text-wrap:balance}
+.pol-t::after{content:"";position:absolute;inset:0;z-index:1}
+.pol-d{display:block;margin-top:4px;font:500 14px/1.45 Prompt,Inter,sans-serif;opacity:.8}
+.pol-by{position:relative;z-index:2;margin-top:10px;padding-top:10px;border-top:1px dashed rgba(35,49,47,.28)}
+.pol-by>small{display:block;margin-bottom:6px;font:400 12px Prompt,Inter,sans-serif;opacity:.6}
+.pol-by .pc-pg{gap:6px}
+.pol-by .pc-pgc{background:#efece2;color:#23312f}
+.pol-by .pc-pgc:hover,.pol-by .pc-pgc:focus-visible{background:#e2ddcd}
+.pol-by .pc-more{color:#23312f}
+.pol-w .pc-days{margin-top:18px}
+.hrow.pgr{flex-wrap:wrap;overflow:visible;margin:0;padding-inline:0}
+@media(prefers-reduced-motion:reduce){.pol{transition:none}}
+
+/* v21 · วันที่เด่นบนการ์ด + หัวข้อหน้าให้ตัวอักษรไปทางเดียวกับหัวเดือน */
+.pol-date{display:flex;align-items:center;gap:12px;margin-top:14px}
+.pd-n{flex:none;min-width:58px;padding:8px 12px;border-radius:14px;background:#000;color:#ffd23f;font:700 clamp(26px,2.4vw,34px)/1 Prompt,Inter,sans-serif;text-align:center;letter-spacing:-.02em}
+.pd-t{display:flex;flex-direction:column;min-width:0;line-height:1.3}
+.pd-t strong{font:600 clamp(16px,1.4vw,19px) Prompt,Inter,sans-serif}
+.pd-t small{font:500 13px Prompt,Inter,sans-serif;opacity:.7}
+.pol-date+.pol-t{margin-top:10px}
+main.pol-pg .hero h2,main.pol-pg .c-intro h1{font:600 clamp(44px,8vw,96px)/1.15 Prompt,Inter,sans-serif;letter-spacing:-.01em;color:transparent;-webkit-text-stroke:2px color-mix(in srgb,var(--fg) 75%,transparent)}
+main.pol-pg .pgh h2{font-size:clamp(36px,6vw,72px)}
+main.pol-pg .hero p,main.pol-pg .c-intro p{color:var(--mut)}
+
+/* ===== v22 · อนิเมชันลื่นขึ้น: เปลี่ยนหน้า · คลิก · เลื่อนดูภาพ ===== */
+@supports (transition-timing-function:linear(0,1)){:root{--spring:linear(0,0.064,0.228,0.445,0.676,0.89,1.063,1.186,1.255,1.275,1.257,1.211,1.151,1.088,1.029,0.982,0.948,0.93,0.924,0.93,0.942,0.959,0.976,0.992,1.005,1.014,1.019,1.021,1.019,1.016,1.011,1.006,1);--spring2:linear(0,0.031,0.111,0.224,0.355,0.49,0.622,0.744,0.85,0.938,1.008,1.06,1.096,1.117,1.126,1.125,1.117,1.104,1.088,1.071,1.054,1.038,1.024,1.012,1.002,0.995,0.989,0.986,0.984,0.984,0.985,0.986,1)}}
+/* พื้นหลังดำของหน้าแรก/กิจกรรม เฟดที่ body แทนการตัดสลับ จึงไม่วาบตอนเปลี่ยนหน้า */
+body{transition:background-color .22s ease-out}
+/* รูปในอัลบั้ม: เฟดเข้าเฉพาะ 18 รูปแรกแบบไล่ทีละนิด ที่เหลือไม่ต้องมีอนิเมชัน · รูปนอกจอไม่ต้องวาด */
+.grid>.card{animation:rise .36s cubic-bezier(.22,.8,.2,1) backwards}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}}
+.grid>.card:nth-child(n+19){animation:none}
+.grid>.card:nth-child(2){animation-delay:0.036s}.grid>.card:nth-child(3){animation-delay:0.054s}.grid>.card:nth-child(4){animation-delay:0.072s}.grid>.card:nth-child(5){animation-delay:0.090s}.grid>.card:nth-child(6){animation-delay:0.108s}.grid>.card:nth-child(7){animation-delay:0.126s}.grid>.card:nth-child(8){animation-delay:0.144s}.grid>.card:nth-child(9){animation-delay:0.162s}.grid>.card:nth-child(10){animation-delay:0.180s}.grid>.card:nth-child(11){animation-delay:0.198s}.grid>.card:nth-child(12){animation-delay:0.216s}.grid>.card:nth-child(13){animation-delay:0.234s}.grid>.card:nth-child(14){animation-delay:0.252s}.grid>.card:nth-child(15){animation-delay:0.270s}.grid>.card:nth-child(16){animation-delay:0.288s}.grid>.card:nth-child(17){animation-delay:0.306s}.grid>.card:nth-child(18){animation-delay:0.324s}
+.grid:not(.acts)>.card{aspect-ratio:1;content-visibility:auto}
+.grid:not(.acts)>.sk{aspect-ratio:1;border-radius:4px}
+img.ph,.pw .ph{transition:opacity .35s ease-out,transform .8s cubic-bezier(.2,.8,.2,1)}
+.nav-pill{transition:transform .5s var(--spring2),width .4s var(--spring2),height .4s var(--spring2),opacity .2s;will-change:transform}
+.nav-pill.no-anim{transition:none}
+@media(max-width:700px){.nav{-webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4)}}
+/* แท็บวัน: กดแล้วยุบ ปล่อยแล้วคืนตัว */
+.dtabs a,.dtabs button{transition:background-color .2s,color .2s,transform .45s var(--spring2)}
+.dtabs a:active,.dtabs button:active{transform:scale(.95);transition-duration:.08s}
+/* ดูภาพเต็ม */
+#lb{overscroll-behavior:contain}
+#lb.on #lbImg{will-change:transform,opacity}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+
+/* v25: แท็บทุกชุด (วันในอัลบั้ม · ตั้งค่า · เรียงลำดับ · วันตอนอัปโหลด) ใช้แถบสีเลื่อนด้วยสปริงเดียวกับเมนูหลัก */
+.dtabs,.seg{position:relative;isolation:isolate}
+.tab-pill{position:absolute;left:0;top:0;z-index:-1;border-radius:999px;pointer-events:none;opacity:0;will-change:transform;transition:transform .5s var(--spring2),width .4s var(--spring2),height .4s var(--spring2),opacity .2s}
+.tab-pill.no-anim{transition:none}
+.dtabs>.tab-pill{background:var(--ac)}
+.seg>.tab-pill{background:var(--fg)}
+.seg.pl>button.on{background:none}
+.dtabs.pl>a,.dtabs.pl>button,.dtabs.pl>a.on,.dtabs.pl>button.on{position:relative;background:none}
+.dtabs.pl>a::before,.dtabs.pl>button::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;background:var(--card);transition:background-color .2s}
+.dtabs.pl>a.on::before,.dtabs.pl>button.on::before{background:transparent}
+#abody,#spane,#g{display:block}
+.nr .grid>.card,.nr.grid>.card{animation:none}
+
+/* v26: พื้นหลังห้องมืด (แสงเหลืองอำพันจากมุม) + หน้าช่างภาพแบบสารบัญ + จัดการ/ตั้งค่าแบบเรียบไม่มีกรอบการ์ด */
+.pg-list{padding-bottom:24px}
+.pg-row{display:flex;align-items:center;gap:14px;padding:16px 0;border-top:1px solid var(--line);color:var(--fg);text-decoration:none;transition:transform .5s var(--spring2);animation:rise .5s var(--sp) backwards}
+.pg-row:last-child{border-bottom:1px solid var(--line)}
+.pg-row:active{transform:scale(.985);transition-duration:.1s}
+@media(hover:hover){.pg-row:hover .pg-t b{color:var(--acx,var(--ac))}}
+.pg-n{flex:none;width:24px;font-size:13px;color:var(--mut)}
+.pg-av{flex:none;display:block}
+.pg-av img,.pg-av i{width:44px;height:44px;border-radius:50%;object-fit:cover;background:var(--card);display:grid;place-items:center;font:500 16px Prompt,Inter,sans-serif;font-style:normal}
+.pg-t{flex:1;min-width:0;display:flex;flex-direction:column}
+.pg-t b{font:500 clamp(17px,2.4vw,24px)/1.3 Prompt,Inter,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:color .2s}
+.pg-t small{color:var(--mut);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pg-c{flex:none;text-align:right;display:flex;flex-direction:column}
+.pg-c b{font:600 clamp(24px,4vw,40px)/1 Prompt,Inter,sans-serif;color:var(--acx,var(--ac))}
+.pg-c small{color:var(--mut);font-size:12px;margin-top:4px}
+main.pol-pg .panel{border:0;border-top:1px solid var(--line);border-radius:0;padding:20px 0;margin-bottom:0}
+main.pol-pg #p.panel{border-top:0;padding-top:4px}
+main.pol-pg .steps{gap:0;flex-wrap:nowrap;margin:8px 0 24px}
+main.pol-pg .steps li{flex:1;min-width:0;flex-direction:column;align-items:flex-start;gap:8px;border:0;border-radius:0;padding:0;position:relative;font-size:13px;white-space:nowrap}
+main.pol-pg .steps li:not(:last-child)::after{content:"";position:absolute;left:36px;right:8px;top:13px;height:1px;background:var(--line)}
+main.pol-pg .steps li.done::after{background:var(--ac)}
+main.pol-pg .steps i{width:26px;height:26px}
+main.pol-pg .steps .on{color:var(--fg)}
+main.pol-pg .steps .on i,main.pol-pg .steps .done i{background:var(--ac);color:#111}
+main.pol-pg .seg>.tab-pill{background:var(--ac)}
+main.pol-pg .seg.pl>button.on{color:#111}
+main.pol-pg .drop{border:1.5px dashed color-mix(in srgb,var(--mut) 55%,transparent);border-radius:18px}
+main.pol-pg .drop.on{border-color:var(--ac)}
+
+/* ===== v27 · พื้นหลังไม่ดำ + ขยับได้ =====
+   - หน้าแรก/กิจกรรม/ช่างภาพ ทุกหน้า (รวมในอัลบั้ม) ใช้พื้นดำอุ่นๆ #0c0a08 + แสงสีอำพัน ไม่ดำสนิท
+   - มีก้อนแสงสี 4 ก้อนลอยช้าๆ ตลอดเวลา
+   - ขยับตามเมาส์/การเลื่อนหน้า และกระเพื่อมเมื่อกดหรือเปลี่ยนหน้า (ดู app.js ท้ายไฟล์) */
+body{--fg:#f2f2f0;--ok:#4cc38a;--err:#ff7b6b;--bg:#0c0a08;--card:#1b1916;--line:#2f2c28;--mut:#a3a39f;--acx:var(--ac);--pol-sh:rgba(0,0,0,.55);--g1:rgba(255,170,40,.30);--g2:rgba(220,70,40,.20);--g3:rgba(60,150,190,.14);--g4:rgba(150,110,255,.14)}
+#bgfx{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none}
+#bgfx i{position:absolute;width:62vmax;height:62vmax;border-radius:50%;transform:translate3d(var(--x,0px),var(--y,0px),0);transition:transform 1.6s cubic-bezier(.16,.84,.28,1);will-change:transform}
+#bgfx i::before{content:"";position:absolute;inset:0;border-radius:50%;animation:bgdrift 26s ease-in-out infinite alternate;will-change:transform}
+#bgfx i:nth-child(1){left:-22vmax;top:-22vmax}#bgfx i:nth-child(1)::before{background:radial-gradient(closest-side,var(--g1),transparent)}
+#bgfx i:nth-child(2){right:-26vmax;bottom:-24vmax}#bgfx i:nth-child(2)::before{background:radial-gradient(closest-side,var(--g2),transparent);animation-duration:32s;animation-delay:-9s}
+#bgfx i:nth-child(3){right:-16vmax;top:-18vmax;width:52vmax;height:52vmax}#bgfx i:nth-child(3)::before{background:radial-gradient(closest-side,var(--g3),transparent);animation-duration:29s;animation-delay:-15s}
+#bgfx i:nth-child(4){left:-14vmax;bottom:-20vmax;width:50vmax;height:50vmax}#bgfx i:nth-child(4)::before{background:radial-gradient(closest-side,var(--g4),transparent);animation-duration:35s;animation-delay:-4s}
+@keyframes bgdrift{0%{transform:translate3d(0,0,0) scale(1)}50%{transform:translate3d(9vmax,6vmax,0) scale(1.14)}100%{transform:translate3d(-6vmax,11vmax,0) scale(.94)}}
+#bgfx b{position:absolute;left:0;top:0;width:46vmax;height:46vmax;margin:-23vmax 0 0 -23vmax;border-radius:50%;background:radial-gradient(closest-side,var(--g1),transparent);opacity:0;transform:scale(.15);animation:bgrip 1.1s cubic-bezier(.2,.7,.2,1) forwards}
+@keyframes bgrip{20%{opacity:.9}to{opacity:0;transform:scale(1)}}
+@media(prefers-reduced-motion:reduce){#bgfx i::before,#bgfx b{animation:none!important}#bgfx i{transition:none}}
