@@ -1,0 +1,17 @@
+<!doctype html><html lang="th"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>ShutterBox by ชุมนุมถ่ายภาพ โรงเรียนหนองกี่พิทยาคม</title>
+<meta name="description" content="คลังภาพกิจกรรม โรงเรียนหนองกี่พิทยาคม โดยชุมนุมถ่ายภาพ">
+<link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#fafaf8">
+<link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css"></head><body>
+<header><button class="ghost hide" id="back" aria-label="กลับ">←</button>
+<h1 id="title">Shutter<b>Box</b></h1>
+<button class="ghost hide" id="faceBtn">ค้นหาด้วยใบหน้า</button><button class="ghost hide" id="out">ออกจากระบบ</button></header>
+<main id="main"></main>
+<footer>ShutterBox · ชุมนุมถ่ายภาพ โรงเรียนหนองกี่พิทยาคม</footer>
+<input type="file" id="file" accept="image/*" class="hide">
+<div id="lb"><button class="ghost x" id="lbx" aria-label="ปิด">✕</button><img id="lbImg" alt=""><a id="dl" class="dl">ดาวน์โหลดภาพ</a></div>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
+<script type="module" src="/app.js"></script></body></html>

@@ -1,0 +1,8 @@
+{
+  "hosting": {
+    "public": "public",
+    "rewrites": [{ "source": "/api/image", "function": { "functionId": "image", "region": "asia-southeast1" } }]
+  },
+  "functions": { "source": "functions" },
+  "firestore": { "rules": "firestore.rules" }
+}
