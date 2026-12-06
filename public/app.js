@@ -37,7 +37,7 @@ const fmtR = a => {
 const S = { cal: { y: new Date().getFullYear(), m: new Date().getMonth(), sel: '', end: '', open: false }, user: null, admin: false, acts: [], photos: null, list: [], li: 0, lk: 0, models: false, step: 1, sel: null, files: [], q: '', nw: false, run: false, ix: false };
 const cache = new Map();
 const shown = p => !p.hidden;                                   // ภาพที่เจ้าหน้าที่ซ่อนไว้ ผู้ใช้ทั่วไปจะไม่เห็น
-const pday = p => p.createdTime ? new Date(p.createdTime).toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' }) : '';
+const pday = p => p.day === 'all' ? '' : p.day || (p.createdTime ? new Date(p.createdTime).toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' }) : '');   // p.day = วันที่ระบุเองตอนอัปโหลด ('all' = รวมทั้งหมด ไม่แยกวัน)
 
 // ---------- อนิเมชันกดปุ่ม/สลับแท็บ แบบลูกบอลเด้งดึ๋ง ----------
 const BOING = '.btn,.seg button,.nav-item,.hbtn,.opt,.roll,.cal-g button,.th button';
@@ -405,11 +405,22 @@ function th() {
   const n = S.files.length; $('#nx').disabled = !n; $('#nx').textContent = n ? `อัปโหลด ${n} รูป` : 'เลือกรูปก่อน';
   $('#sm').textContent = n ? `เลือกแล้ว ${n} รูป · ${kb(S.files.reduce((s, x) => s + x.f.size, 0))}` : '';
 }
+// เลือก "วันของภาพ" ตอนอัปโหลด (เฉพาะกิจกรรมหลายวัน): ตามวันที่อัปโหลด · ระบุวัน · รวมทั้งหมด
+const daysOf = a => { const L = []; for (let d = new Date(a.date + 'T00:00:00'); L.length < 40; d.setDate(d.getDate() + 1)) { const k = ymd(d.getFullYear(), d.getMonth(), d.getDate()); if (k > a.dateEnd) break; L.push(k); } return L; };
+function dayPickHtml(a) {
+  if (!rng(a)) { S.upDay = ''; return ''; }
+  const D = daysOf(a), v = S.upDay = D.includes(S.upDay) || S.upDay === 'all' ? S.upDay : '', n = k => a.dayStats?.[k]?.count || 0;
+  const chip = (k, t, c) => `<button type=\"button\" class=\"${v === k ? 'on' : ''}\" aria-pressed=\"${v === k}\" data-a=\"upday\" data-id=\"${k}\">${t}${c == null ? '' : `<small>${c}</small>`}</button>`;
+  const hint = v === 'all' ? `ภาพจะอยู่ในอัลบั้มรวม ไม่ถูกแยกเป็นรายวัน · <a href=\"#act-${a.id}\">ดูอัลบั้มรวมทั้งหมด</a>`
+    : v ? `ภาพที่อัปโหลดจะอยู่ใน <b>วันที่ ${dayNo(a, v)}</b> (${WDS[dow(v)]} ${sday(v)}) · <a href=\"#act-${a.id}~${v}\">ดูภาพวันนี้ (${n(v)} ภาพ)</a>`
+    : `ระบบจัดภาพเข้าวันตามเวลาที่อัปโหลดจริง (เหมาะกับอัปโหลดในวันงาน) · <a href=\"#act-${a.id}\">ดูอัลบั้มทั้งหมด</a>`;
+  return `<div class=\"dsel\" id=\"dsel\"><b>วันของภาพที่จะอัปโหลด</b><div class=\"dtabs\" role=\"group\" aria-label=\"เลือกวันของภาพ\">${chip('', 'ตามวันที่อัปโหลด')}${D.map(k => chip(k, `วันที่ ${dayNo(a, k)} · ${WDS[dow(k)]} ${sday(k)}`, n(k))).join('')}${chip('all', 'รวมทั้งหมด')}</div><p class=\"mut\">${hint}</p></div>`;
+}
 function s2() {
   const a = S.acts.find(x => x.id === S.sel), pn = (a.photographers || []).map(x => x.name || x.email).join(', ') || 'ยังไม่ระบุ';
   $('#p').innerHTML = `<p style="margin:0">กิจกรรม: <b>${esc(a.name)}</b> <a href="#" data-a="to1">เปลี่ยน</a></p>
 <p class="mut" style="margin:8px 0 0;font-size:14px">ช่างภาพ: <b>${esc(pn)}</b> · คุณจะถูกเพิ่มเป็นช่างภาพอัตโนมัติเมื่ออัปโหลด <button type="button" class="btn line sm" data-a="pgm" data-id="${a.id}">เลือกช่างภาพ</button></p>
-<label class="drop" id="dz"><input type="file" id="fi" accept="image/*" multiple hidden><b>ลากรูปมาวางที่นี่</b><span>หรือกดเพื่อเลือกไฟล์ (ไม่เกิน 30 MB ต่อรูป)</span></label>
+${dayPickHtml(a)}<label class="drop" id="dz"><input type="file" id="fi" accept="image/*" multiple hidden><b>ลากรูปมาวางที่นี่</b><span>หรือกดเพื่อเลือกไฟล์ (ไม่เกิน 30 MB ต่อรูป)</span></label>
 <p class="mut" id="sm" style="margin:10px 0 0"></p><div class="th" id="th"></div>
 <div class="foot"><button class="btn line" data-a="to1">← ย้อนกลับ</button><button class="btn" id="nx" data-a="to3">เลือกรูปก่อน</button></div>`;
   const dz = $('#dz'); dz.ondragover = e => { e.preventDefault(); dz.classList.add('on'); }; dz.ondragleave = () => dz.classList.remove('on');
@@ -423,13 +434,13 @@ function s3() {
   $('#p').innerHTML = `<p style="margin:0 0 8px"><b>${esc(S.acts.find(a => a.id === S.sel).name)}</b> · ${done ? 'อัปโหลดครบแล้ว 🎉' : `กำลังอัปโหลด ${ok}/${F.length}`}</p><progress value="${ok}" max="${F.length}"></progress>
 <p class="mut" style="font-size:14px">${done ? '<span class="ok">✓</span> สร้างดัชนีใบหน้าให้อัตโนมัติแล้ว' : S.prep ? 'กำลังเตรียมระบบจดจำใบหน้า...' : 'ระบบจะสร้างดัชนีใบหน้าให้เอง กรุณาเปิดหน้านี้ไว้จนเสร็จ'}</p>
 <div id="fls" style="max-height:320px;overflow:auto">${F.map(x => `<div class="fr"><span>${esc(x.f.name)}</span><span class="mut">${kb(x.f.size)}</span>${x.st === 'up' ? `<progress value="${x.p}" max="100"></progress>` : x.st === 'ok' ? '<span class="ok">✓</span>' : x.st === 'err' ? `<span class="err" title="${esc(x.err)}">✕ ล้มเหลว</span>` : '<span class="mut">รอคิว</span>'}</div>`).join('')}</div>
-<div class="foot">${done ? '<button class="btn line" data-a="more">อัปโหลดเพิ่ม</button><a class="btn" href="#act-' + S.sel + '">ดูอัลบั้ม</a>' : er && !S.run ? `<span class="err">${er} รูปอัปโหลดไม่สำเร็จ (เอาเมาส์ชี้ที่ ✕ เพื่อดูสาเหตุ)</span><button class="btn" data-a="retry">ลองใหม่เฉพาะรูปที่ล้มเหลว</button>` : ''}</div>`;
+<div class="foot">${done ? '<button class="btn line" data-a="more">อัปโหลดเพิ่ม</button><a class="btn" href="#act-' + S.sel + (/^\d{4}-/.test(S.upDay || '') ? '~' + S.upDay : '') + '">ดูอัลบั้ม</a>' : er && !S.run ? `<span class="err">${er} รูปอัปโหลดไม่สำเร็จ (เอาเมาส์ชี้ที่ ✕ เพื่อดูสาเหตุ)</span><button class="btn" data-a="retry">ลองใหม่เฉพาะรูปที่ล้มเหลว</button>` : ''}</div>`;
   if (sc) $('#fls').scrollTop = sc;
 }
 async function post(x, onp) {
   const tk = await auth.currentUser.getIdToken();
   return new Promise((res, rej) => {
-    const r = new XMLHttpRequest(); r.open('POST', `${UPLOAD_URL}?activityId=${S.sel}`);
+    const r = new XMLHttpRequest(); r.open('POST', `${UPLOAD_URL}?activityId=${S.sel}&day=${encodeURIComponent(S.upDay || '')}`);
     r.setRequestHeader('Authorization', 'Bearer ' + tk); r.setRequestHeader('Content-Type', 'application/octet-stream');
     r.setRequestHeader('X-File-Name', encodeURIComponent(x.f.name)); r.setRequestHeader('X-File-Type', x.f.type || 'image/jpeg');
     r.upload.onprogress = e => e.lengthComputable && onp(Math.round(e.loaded / e.total * 100));
@@ -503,8 +514,9 @@ document.addEventListener('click', async e => {
   }
   else if (k === 'lb') lb(+b.dataset.i); else if (k === 'prev') lb(S.li - 1); else if (k === 'next') lb(S.li + 1);
   else if (k === 'lbx') $('#lb').classList.remove('on');
-  else if (k === 'add') { S.sel = id; S.step = 2; S.files = []; go('manage'); }
-  else if (k === 'pick') { S.sel = id; list(); boing($('#ls .opt.on')); }
+  else if (k === 'add') { if (S.sel !== id) S.upDay = ''; S.sel = id; S.step = 2; S.files = []; go('manage'); }
+  else if (k === 'upday') { S.upDay = id; const a = S.acts.find(x => x.id === S.sel); if (a && $('#dsel')) { $('#dsel').outerHTML = dayPickHtml(a); boing($('#dsel .on')); } }
+  else if (k === 'pick') { if (S.sel !== id) S.upDay = ''; S.sel = id; list(); boing($('#ls .opt.on')); }
   else if (k === 'new') { S.nw = !S.nw; s1(); }
   else if (k === 'mk') {
     const t = $('#nt').value.trim(), d = S.cal.sel, de = S.cal.end || null, y = d ? String(+d.slice(0, 4) + 543) : '';

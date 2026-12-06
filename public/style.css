@@ -332,3 +332,12 @@ a,button,.card,.opt,.roll,.drop{touch-action:manipulation}
 @media(hover:hover){.pg-card:hover{transform:translateY(-4px);box-shadow:0 14px 34px rgba(0,0,0,.18)}}
 .pg-card:active{transform:scale(.97);transition-duration:.1s}
 @media(max-width:700px){.pg-grid{grid-template-columns:1fr 1fr;gap:10px}.pg-card{border-radius:24px;padding:22px 10px 20px}.pg-card img,.pg-card i{width:96px;height:96px;font-size:38px}.pg-card h3{font-size:16px}}
+
+/* ===== v13 · เลือกวันของภาพตอนอัปโหลด (กิจกรรมหลายวัน) ===== */
+.dsel{margin-top:16px}.dsel>b{font-weight:500;font-size:14px}
+.dsel .dtabs{flex-wrap:wrap;overflow:visible;padding:8px 0 4px}
+.dtabs button{flex:none;display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:6px 16px;border:0;border-radius:999px;background:var(--card);color:var(--mut);font:500 13px Prompt,Inter,sans-serif;white-space:nowrap;cursor:pointer}
+.dtabs button small{font:500 11px Inter,sans-serif;opacity:.8}
+.dtabs button.on{background:var(--ac);color:var(--ac-ink)}
+.dtabs button:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+.dsel p{margin:6px 0 0;font-size:13px}.dsel p a{color:var(--fg);text-decoration:underline}.dsel p b{font-weight:500;color:var(--fg)}

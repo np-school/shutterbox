@@ -18,6 +18,8 @@ const admins = () => (process.env.ADMIN_EMAILS || '').split(',').map(s => s.trim
 const okDomain = e => !process.env.ALLOWED_DOMAIN || (e || '').endsWith('@' + process.env.ALLOWED_DOMAIN);
 
 const bkk = t => new Date(t).toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' });   // วันที่ของภาพ (เวลาไทย) จากเวลาที่ภาพถูกอัปโหลดขึ้น Drive
+// วันของภาพ: ฟิลด์ day ที่ระบุเอง ('YYYY-MM-DD' = วันนั้น, 'all' = รวมทั้งหมดไม่แยกวัน) ถ้าไม่มีให้นับจากเวลาที่ภาพขึ้น Drive
+const dayOf = (day, createdTime) => day === 'all' ? '' : day || (createdTime ? bkk(createdTime) : '');
 const isAdmin = async e => !!e && (admins().includes(e) || (await db.doc(`staff/${e}`).get()).exists);   // แอดมินหลักจาก .env + เจ้าหน้าที่ที่เพิ่มในหน้าตั้งค่า (staff/{อีเมล})
 // โครงสร้างใน Drive: ROOT / ปี / "วันเดือนปี ชื่อกิจกรรม" / ภาพ
 const TH = {'ม.ค.':1,'มกราคม':1,'ก.พ.':2,'กุมภาพันธ์':2,'มี.ค.':3,'มีนาคม':3,'เม.ย.':4,'เมษายน':4,'พ.ค.':5,'พฤษภาคม':5,'มิ.ย.':6,'มิถุนายน':6,'ก.ค.':7,'กรกฎาคม':7,'ส.ค.':8,'สิงหาคม':8,'ก.ย.':9,'กันยายน':9,'ต.ค.':10,'ตุลาคม':10,'พ.ย.':11,'พฤศจิกายน':11,'ธ.ค.':12,'ธันวาคม':12};
@@ -72,6 +74,7 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
     for (let i = 0; i < acts.length; i += 5) {
       await Promise.all(acts.slice(i, i + 5).map(async f => {
         const files = await list(`'${f.id}' in parents and mimeType contains 'image/' and trashed=false`, 'id,name,createdTime');
+        const myDay = new Map((await db.collection('photos').where('activityId', '==', f.id).select('day').get()).docs.map(x => [x.id, x.data().day]));   // วันที่ระบุเองตอนอัปโหลด (ซิงก์ไม่ทับ)
         for (let j = 0; j < files.length; j += 400) {
           const batch = db.batch();
           files.slice(j, j + 400).forEach(p => batch.set(db.doc(`photos/${p.id}`),
@@ -85,7 +88,7 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
         if (date && dateEnd) {
           const ds = {};
           [...files].sort((a, b) => (a.createdTime || '').localeCompare(b.createdTime || '')).forEach(p => {
-            const k = p.createdTime ? bkk(p.createdTime) : '';
+            const k = dayOf(myDay.get(p.id), p.createdTime);
             if (k && k >= date && k <= dateEnd) (ds[k] ||= { count: 0, coverId: p.id }).count++;
           });
           await db.doc(`activities/${f.id}`).update({ dayStats: ds });
@@ -257,10 +260,13 @@ exports.upload = onRequest({ region: REGION, cors: true, memory: '1GiB', timeout
       requestBody: { name, parents: [activityId] },
       media: { mimeType: type, body: Readable.from(req.rawBody) },
       fields: 'id,name,createdTime', supportsAllDrives: true });
-    const p = r.data;
-    await db.doc(`photos/${p.id}`).set({ activityId, name: p.name, createdTime: p.createdTime });
-    const ad = act.data(), inc = admin.firestore.FieldValue.increment(1), dk = bkk(p.createdTime);
-    const inRange = ad.date && ad.dateEnd && dk >= ad.date && dk <= ad.dateEnd;   // กิจกรรมหลายวัน: นับภาพแยกตามวัน
+    const p = r.data, ad = act.data();
+    // กิจกรรมหลายวัน: เลือกวันของภาพได้ (day=YYYY-MM-DD ต้องอยู่ในช่วงวันที่จัดกิจกรรม) หรือ day=all เพื่อรวมทั้งหมดไม่แยกวัน
+    const dq = String(req.query.day || ''), multi = !!(ad.date && ad.dateEnd);
+    const dayField = multi && (dq === 'all' || (/^\d{4}-\d{2}-\d{2}$/.test(dq) && dq >= ad.date && dq <= ad.dateEnd)) ? dq : null;
+    await db.doc(`photos/${p.id}`).set({ activityId, name: p.name, createdTime: p.createdTime, ...(dayField ? { day: dayField } : {}) });
+    const inc = admin.firestore.FieldValue.increment(1), dk = dayOf(dayField, p.createdTime);
+    const inRange = multi && dk && dk >= ad.date && dk <= ad.dateEnd;   // กิจกรรมหลายวัน: นับภาพแยกตามวัน
     await act.ref.update({ count: inc, ...(ad.coverId ? {} : { coverId: p.id }),
       ...(inRange ? { [`dayStats.${dk}.count`]: inc, ...(ad.dayStats?.[dk]?.coverId ? {} : { [`dayStats.${dk}.coverId`]: p.id }) } : {}) });
     // คนที่อัปโหลดภาพ ถูกเพิ่มเป็นช่างภาพของกิจกรรมอัตโนมัติ (ถ้ายังไม่มีในรายชื่อ)
