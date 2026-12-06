@@ -149,28 +149,31 @@ const dowTxt = a => {
 };
 const cnt = a => `<span class="c-cnt">${PIC}${rng(a) ? dayNo(a, a.dateEnd) + ' วัน · ' : ''}${a.count || 0} ภาพ</span>`;
 const cover = id => `<div class="pw">${id ? lazy(id) : '<div class="ph"></div>'}</div>`;
-const badge = a => {
+// ---------- การ์ดอัลบั้มแบบโปสเตอร์ (v16): รูปปกเต็มใบ · ป้ายวันที่ใหญ่ · ชื่อช่างภาพทับรูป · ไทล์ดูแยกวันใต้รูป ----------
+const ovDate = a => {
+  if (!a.date) return a.year ? 'ปี ' + esc(a.year) : '';
+  const s = pd(a.date); if (!rng(a)) return `วัน${WD[dow(a.date)]}ที่ ${s.d} ${MF[s.m]} ${s.y}`;
+  const e = pd(a.dateEnd); return `วัน${WD[dow(a.date)]}ที่ ${s.d}${s.m !== e.m || s.y !== e.y ? ' ' + MF[s.m] : ''} – วัน${WD[dow(a.dateEnd)]}ที่ ${e.d} ${MF[e.m]} ${e.y}`;
+};
+const pcWhen = a => {
   if (!a.date) return '';
   const s = pd(a.date), e = rng(a) ? pd(a.dateEnd) : null;
-  return `<div class="c-when" aria-hidden="true"><b${e ? ' class="r"' : ''}>${e ? s.d + '–' + e.d : s.d}</b><i>${MS[s.m]}</i></div>`;
+  return `<div class="pc-when" aria-hidden="true"><b>${e ? s.d + '–' + e.d : s.d}</b><span>${e && e.m !== s.m ? MS[s.m] + '–' + MS[e.m] : MS[s.m]} ${(e || s).y}</span></div>`;
 };
-// ปุ่มภาพแยกรายวัน (เฉพาะกิจกรรมหลายวันที่มีข้อมูล dayStats จากการซิงก์/อัปโหลด)
-const dayHtml = a => {
+// ชื่อช่างภาพ: รูปซ้อนกัน + ชื่อแต่ละคนเป็นลิงก์ไปอัลบั้มทั้งหมดของคนนั้น (สูงสุด 3 คน ที่เหลือเป็น +N)
+const pcPgs = a => {
+  const L = (a.photographers || []).map(pf); if (!L.length) return '';
+  const sh = L.slice(0, 3), more = L.length - sh.length;
+  return `<div class="pc-pg"><span class="pc-av" aria-hidden="true">${sh.map(uAv).join('')}</span><span class="pc-pn">${sh.map(x => `<a href="#pg-${encodeURIComponent(x.email)}" title="ดูอัลบั้มทั้งหมดของ ${esc(x.name || x.email)}">${esc(x.name || x.email.split('@')[0])}</a>`).join('<span class="sp">·</span>')}${more ? `<em>+${more}</em>` : ''}</span></div>`;
+};
+// ไทล์รายวัน (เฉพาะกิจกรรมหลายวันที่มีข้อมูล dayStats จากการซิงก์/อัปโหลด) กดแล้วเปิดภาพของวันนั้น
+const pcDays = a => {
   const ds = a.dayStats; if (!rng(a) || !ds) return '';
-  const L = Object.keys(ds).filter(k => k >= a.date && k <= a.dateEnd && ds[k].count).sort();
-  return L.length ? `<div class="c-days">${L.map(k => `<a class="c-day" href="#act-${a.id}~${k}"><div class="pw">${ds[k].coverId ? lazy(ds[k].coverId) : '<div class="ph"></div>'}</div><div><b>วันที่ ${dayNo(a, k)}</b><span>${WDS[dow(k)]} ${sday(k)}</span><i>${ds[k].count} ภาพ</i></div></a>`).join('')}</div>` : '';
+  const L = Object.keys(ds).filter(k => k >= a.date && k <= a.dateEnd && ds[k].count).sort(); if (!L.length) return '';
+  return `<div class="pc-days">${L.map(k => `<a href="#act-${a.id}~${k}"><span class="pw">${ds[k].coverId ? lazy(ds[k].coverId) : '<span class="ph"></span>'}</span><b>วันที่ ${dayNo(a, k)}</b><span>${WDS[dow(k)]} ${sday(k)}</span><i>${ds[k].count} ภาพ</i></a>`).join('')}</div>`;
 };
-const actRow = (a, flip) => {
-  const dh = dayHtml(a), big = dh || a._wide;
-  return `<div class="c-row${big ? ' multi' + (flip ? ' flip' : '') : ''}"><a class="c-media" href="#act-${a.id}">${cover(a.coverId)}${badge(a)}</a><div class="c-body"><a class="c-main" href="#act-${a.id}"><p class="c-dow">${dowTxt(a)}</p><h3>${esc(a.name)}</h3><p class="c-meta">${cnt(a)}</p></a>${dh}</div></div>`;
-};
-// กิจกรรมที่เหลืออยู่ลำพังในแถว (2 คอลัมน์) ให้ขยายเต็มแถว จะได้ไม่มีช่องว่าง
-function actList(L) {
-  let run = []; const flush = () => { if (run.length % 2) run[run.length - 1]._wide = 1; run = []; };
-  L.forEach(a => { a._wide = 0; if (dayHtml(a)) flush(); else run.push(a); }); flush();
-  let n = 0;
-  return `<div class="c-list">${L.map(a => actRow(a, (dayHtml(a) || a._wide) && n++ % 2)).join('')}</div>`;
-}
+const pcCard = (a, feat) => `<article class="pc${feat ? ' pc-feat' : ''}"><div class="pc-cv"><a class="pc-img" href="#act-${a.id}" aria-label="${esc(a.name)}">${cover(a.coverId)}</a>${pcWhen(a)}<span class="pc-cnt">${a.count || 0} ภาพ${rng(a) ? ' · ' + dayNo(a, a.dateEnd) + ' วัน' : ''}</span><div class="pc-ov">${feat ? '<span class="c-chip">ล่าสุด</span>' : ''}<span class="pc-dow">${ovDate(a)}</span><a class="pc-t" href="#act-${a.id}">${esc(a.name)}</a>${pcPgs(a)}</div></div>${pcDays(a)}</article>`;
+const actList = L => `<div class="pc-list">${L.map(a => pcCard(a)).join('')}</div>`;
 function monthGroups(L) {
   const g = new Map(); L.forEach(a => { const k = a.date ? a.date.slice(0, 7) : 'x'; if (!g.has(k)) g.set(k, []); g.get(k).push(a); });
   return [...g].map(([k, l]) => `<h2 class="c-mon">${k === 'x' ? 'ไม่ระบุวันที่' : MF[+k.slice(5)] + ' ' + (+k.slice(0, 4) + 543)}<small>${l.length} กิจกรรม</small></h2>` + actList(l)).join('');
@@ -180,7 +183,7 @@ function home() {
   if (!L.length) { main.innerHTML = '<p class="mut c" style="margin-top:96px">ยังไม่มีกิจกรรม</p>'; return; }
   const f = L[0];
   main.innerHTML = `<section class="c-intro"><div><h1>กิจกรรมล่าสุด</h1><p>${L.length} กิจกรรม${f.date ? ' · อัปเดตล่าสุด ' + esc(fmtR(f)) : ''}</p></div><button class="btn line" data-a="face">${FACE}ค้นหาภาพของฉันด้วยใบหน้า</button></section>`
-    + `<a class="c-feat" href="#act-${f.id}">${cover(f.coverId)}<div><span class="c-chip">ล่าสุด</span><div class="c-date">${dowTxt(f)}</div><h2>${esc(f.name)}</h2><p class="c-meta">${cnt(f)}</p><span class="btn">ดูภาพทั้งหมด →</span></div></a>`
+    + pcCard(f, 1)
     + monthGroups(L.slice(1, 13))
     + '<div class="c" style="margin:36px 0 40px"><a class="btn line" href="#activities">ดูกิจกรรมทั้งหมด</a></div>';
   watch();
