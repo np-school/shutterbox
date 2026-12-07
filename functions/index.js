@@ -248,7 +248,7 @@ exports.deleteActivity = onCall({ region: REGION, timeoutSeconds: 300 }, wrap(as
   return { id, photos: ps.length };
 }));
 
-// รับไฟล์ภาพทีละไฟล์ (สูงสุด ~32 MB ต่อไฟล์ ตามข้อจำกัดของ Cloud Functions)
+// รับไฟล์ภาพ/วิดีโอทีละไฟล์ (สูงสุด ~32 MB ต่อไฟล์ ตามข้อจำกัดของ Cloud Functions)
 exports.upload = onRequest({ region: REGION, cors: true, memory: '1GiB', timeoutSeconds: 300, maxInstances: 5 }, async (req, res) => {
   try {
     if (req.method !== 'POST') return res.status(405).send('POST only');
@@ -259,7 +259,9 @@ exports.upload = onRequest({ region: REGION, cors: true, memory: '1GiB', timeout
     if (!act.exists) return res.status(404).send('activity not found');
     const name = decodeURIComponent(req.get('x-file-name') || 'photo.jpg');
     const type = req.get('x-file-type') || 'image/jpeg';
-    if (!type.startsWith('image/')) return res.status(400).send('images only');
+    const isVideo = type.startsWith('video/');
+    const isImage = type.startsWith('image/');
+    if (!isImage && !isVideo) return res.status(400).send('images and videos only');
     if (!req.rawBody || !req.rawBody.length) return res.status(400).send('empty file');
     const r = await drive().files.create({
       requestBody: { name, parents: [activityId] },
@@ -269,11 +271,13 @@ exports.upload = onRequest({ region: REGION, cors: true, memory: '1GiB', timeout
     // กิจกรรมหลายวัน: เลือกวันของภาพได้ (day=YYYY-MM-DD ต้องอยู่ในช่วงวันที่จัดกิจกรรม) หรือ day=all เพื่อรวมทั้งหมดไม่แยกวัน
     const dq = String(req.query.day || ''), multi = !!(ad.date && ad.dateEnd);
     const dayField = multi && (dq === 'all' || (/^\d{4}-\d{2}-\d{2}$/.test(dq) && dq >= ad.date && dq <= ad.dateEnd)) ? dq : null;
-    await db.doc(`photos/${p.id}`).set({ activityId, name: p.name, createdTime: p.createdTime, ...(dayField ? { day: dayField } : {}) });
+    // บันทึก type: 'video' เฉพาะวิดีโอ (ภาพปกติไม่บันทึก field นี้ เพื่อ backward compatibility)
+    await db.doc(`photos/${p.id}`).set({ activityId, name: p.name, createdTime: p.createdTime, ...(isVideo ? { type: 'video' } : {}), ...(dayField ? { day: dayField } : {}) });
     const inc = admin.firestore.FieldValue.increment(1), dk = dayOf(dayField, p.createdTime);
     const inRange = multi && dk && dk >= ad.date && dk <= ad.dateEnd;   // กิจกรรมหลายวัน: นับภาพแยกตามวัน
-    await act.ref.update({ count: inc, ...(ad.coverId ? {} : { coverId: p.id }),
-      ...(inRange ? { [`dayStats.${dk}.count`]: inc, ...(ad.dayStats?.[dk]?.coverId ? {} : { [`dayStats.${dk}.coverId`]: p.id }) } : {}) });
+    // วิดีโอไม่ใช้เป็นปกอัลบั้ม (coverId เก็บเฉพาะภาพ)
+    await act.ref.update({ count: inc, ...(!isVideo && !ad.coverId ? { coverId: p.id } : {}),
+      ...(inRange ? { [`dayStats.${dk}.count`]: inc, ...(!isVideo && !ad.dayStats?.[dk]?.coverId ? { [`dayStats.${dk}.coverId`]: p.id } : {}) } : {}) });
     // คนที่อัปโหลดภาพ ถูกเพิ่มเป็นช่างภาพของกิจกรรมอัตโนมัติ (ถ้ายังไม่มีในรายชื่อ)
     if (!(ad.photographers || []).some(x => x.email === user.email)) {
       const me = { email: user.email, name: user.name || user.email.split('@')[0], photo: user.picture || '' };

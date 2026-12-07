@@ -223,12 +223,30 @@ async function loadThumb(t) {
 const lazy = id => { const u = cache.get(id + 'thumb'); return `<img class="ph${u ? ' in' : ''}" data-id="${id}" alt="" decoding="async"${u ? ` src="${u}"` : ''}>`; };   // v25: ภาพที่เคยโหลดแล้วใส่ src ทันที ไม่กะพริบตอนสลับแท็บ
 const watch = () => main.querySelectorAll('img[data-id]:not([src])').forEach(i => io.observe(i));
 
+// ---------- โหลด URL วิดีโอ (ผ่าน /api/image เหมือนภาพปกติ แต่ใช้ size=full) ----------
+const vio = new IntersectionObserver(async es => {
+  for (const e of es) {
+    if (!e.isIntersecting) continue;
+    vio.unobserve(e.target);
+    const vid = e.target, id = vid.dataset.vid;
+    if (!id || vid.src) continue;
+    try {
+      const r = await fetch(`/api/image?id=${id}&size=full`, { headers: { Authorization: 'Bearer ' + await auth.currentUser.getIdToken() } });
+      if (!r.ok) continue;
+      const url = URL.createObjectURL(await r.blob());
+      vid.src = url;
+    } catch (e) { console.warn('video load', e); }
+  }
+}, { rootMargin: '400px 0px' });
+const watchVid = () => main.querySelectorAll('video[data-vid]:not([src])').forEach(v => vio.observe(v));
+
 // ---------- หน้าผู้ใช้ ----------
 // ---------- การ์ดกิจกรรมแบบไทม์ไลน์ (v10): รูปใหญ่ · วันที่เป็นป้ายเหลือง · กิจกรรมหลายวันแสดงแยกรายวัน ----------
 const MF = ['', 'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
 const WD = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'], WDS = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
 const PIC = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M4 16l4.5-4.5 3.5 3.5 2.5-2.5L20 17"/><circle cx="15.5" cy="8.8" r="1.2"/></svg>';
 const faceBtn = () => `<button class="fbtn" data-a="face"><span class="fb-i">${FACE}</span><span class="fb-t"><b>ค้นหาภาพของฉัน</b><small>ด้วยใบหน้า</small></span></button>`;
+const CLOUD = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 10.5 3.8 3.8 0 0 1 17.5 18"/><path d="M12 11v8m-3-3 3 3 3-3"/></svg>';
 const FACE = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="11" r="3"/><path d="M7 17c.8-2 2.7-3 5-3s4.2 1 5 3"/></svg>';
 const rng = a => !!(a.date && a.dateEnd && a.dateEnd > a.date);
 const dow = iso => new Date(iso + 'T00:00:00').getDay();
@@ -320,7 +338,22 @@ function grid(q) {
     : monthGroups([...L].sort(byNew));               // ค่าเริ่มต้น: เดือนล่าสุดก่อน และวันที่ล่าสุดก่อนในแต่ละเดือน
   watch();
 }
-const photos = list => list.length ? '<div class="grid">' + list.map((p, i) => `<div class="card" data-a="lb" data-i="${i}">${lazy(p.id)}</div>`).join('') + '</div>' : '<p class="mut c">ไม่พบภาพ</p>';
+const photos = list => {
+  if (!list.length) return '<p class="mut c">ไม่พบภาพ</p>';
+  const imgs = list.filter(p => p.type !== 'video');
+  const vids = list.filter(p => p.type === 'video');
+  // สร้าง index ใน S.list เฉพาะภาพ (lightbox ไม่เปิดวิดีโอ) แต่ list ทั้งหมดยังอยู่ใน S.list
+  let html = '';
+  if (imgs.length) {
+    const gridImgs = list.map((p, i) => p.type !== 'video' ? `<div class="card" data-a="lb" data-i="${i}">${lazy(p.id)}</div>` : '').join('');
+    html += '<div class="grid">' + gridImgs + '</div>';
+  }
+  if (vids.length) {
+    html += `<div class="alb-sec-hd"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3V10z"/></svg>วิดีโอ <span class="sec-cnt">${vids.length}</span></div>`;
+    html += '<div class="vgrid">' + vids.map(p => `<div class="vcard"><video class="vthumb" data-vid="${p.id}" preload="none" muted playsinline controls></video><span class="vname">${esc(p.name || '')}</span></div>`).join('') + '</div>';
+  }
+  return html;
+};
 const albumPhotos = id => (S.ph.get(id) || []).slice().sort((x, y) => (x.createdTime || '').localeCompare(y.createdTime || '') || (x.name || '').localeCompare(y.name || ''));
 async function act(raw) {
   const [id, day = ''] = raw.split('~'), a = S.acts.find(x => x.id === id); if (!a) return go('home');   // #act-ID หรือ #act-ID~2026-11-04 (เฉพาะวันนั้น)
@@ -347,7 +380,7 @@ function album(fresh) {
   const pgHtml = pgs.length || S.admin ? `<div class="pgs"><span class="mut">ถ่ายภาพโดย</span>${pgs.length ? pgs.map(x => `<a class="pg" href="#pg-${encodeURIComponent(x.email)}" title="ดูอัลบั้มทั้งหมดของ ${esc(x.name || x.email)}">${uAv(x)}${esc(x.name || x.email)}</a>`).join('') : '<span class="mut">ยังไม่ระบุช่างภาพ</span>'}${S.admin ? `<button class="btn line sm" data-a="pgm" data-id="${a.id}">เลือกช่างภาพ</button>` : ''}</div>` : '';
   const body = !S.edit ? photos(list) : list.length ? '<div class="grid">' + list.map(p => `<div class="card pk${p.hidden ? ' hid' : ''}${S.pick.has(p.id) ? ' on' : ''}" data-a="asel" data-pid="${p.id}" title="${esc(pday(p))}">${lazy(p.id)}<span class="ck" aria-hidden="true"></span></div>`).join('') + '</div>' : '<p class="mut c">ไม่พบภาพ</p>';
   main.innerHTML = bar(add) + hero(esc(a.name), albSub(a, day, list.length, hid), 1) + pgHtml + tabs + ebar + '<div id="abody">' + body + '</div>';
-  pills(); watch(); editStat(); if (fresh) fadeMain('fade');
+  pills(); watch(); watchVid(); editStat(); if (fresh) fadeMain('fade');
 }
 function albumSwap(h) {   // v25: กดแท็บวัน = แถบสีเลื่อนไปที่แท็บใหม่ + เปลี่ยนเฉพาะภาพกับตัวเลขใต้ชื่อ (ส่วนหัว/ช่างภาพ/แท็บอยู่กับที่ ไม่กระพริบ)
   if (!h.startsWith('act-') || !S.alb || S.edit || !S.ph?.has(S.alb.a.id)) return false;
@@ -359,7 +392,7 @@ function albumSwap(h) {   // v25: กดแท็บวัน = แถบสี�
   S.alb.day = day; S.list = list; S.df = S.dt = ''; S.pick = new Set();
   links.forEach((x, i) => x.classList.toggle('on', i === to)); tabPill(bar, true);
   const sub = main.querySelector('.hero p'); if (sub) sub.textContent = albSub(a, day, list.length, 0);
-  swapPane(body, photos(list), Math.sign(to - from)); watch();
+  swapPane(body, photos(list), Math.sign(to - from)); watch(); watchVid();
   const top = bar.getBoundingClientRect().top, hh = (document.querySelector('header')?.offsetHeight || 0) + 8;
   if (top < hh) scrollBy(0, top - hh);   // เลื่อนลงมาลึกแล้ว: พาแท็บกลับมาอยู่ใต้แถบบน
   return true;
@@ -606,7 +639,7 @@ async function faceBuild() {   // แอดมิน: สร้าง/เติ�
   for (const a of S.acts) { const m = await faceLoad(a.id); if (m.size !== (a.count || 0)) plan.push({ a, m }); }
   if (!plan.length) return toast('ประมวลผลใบหน้าครบทุกภาพแล้ว');
   const total = plan.reduce((t, x) => t + Math.max(0, (x.a.count || 0) - x.m.size), 0); let done = 0, ready = false;
-  const tick = () => { const l = $('#fl'); if (l) { l.textContent = `กำลังประมวลผล ${done}/${total}`; $('#fp').max = total || 1; $('#fp').value = done; } };
+  const tick = () => idxUi(done, total, true);
   for (const { a, m } of plan) {
     const P = await loadAlbum(a.id, true), ids = new Set(P.map(p => p.id)); [...m.keys()].forEach(id => ids.has(id) || m.delete(id));
     const legacy = []; let fresh = 0;
@@ -665,11 +698,19 @@ function faceView() {
     + (v.items && !D.length && !more ? '<p class="mut c">ไม่พบภาพที่ตรง ลองรูปที่เห็นหน้าชัดขึ้น หรือเลือก "ทุกปี"</p>' : '')
     + (more ? '<div class="c" style="margin:20px 0"><button class="btn line" data-a="fmore">ดูเพิ่ม</button></div>' : ''); watch();
 }
+function idxUi(d, n, run) {   // v34: การ์ด "เตรียมรูปให้ค้นด้วยใบหน้าได้" · state: todo / run / ok
+  const t = $('#t-idx'); if (!t) return;
+  const full = !run && (!n || d >= n), b = t.querySelector('button');
+  t.dataset.state = run ? 'run' : full ? 'ok' : 'todo';
+  $('#fl').textContent = run ? (n ? `กำลังประมวลผล ${d}/${n} ภาพ` : 'กำลังตรวจรายการ...') : full ? `ค้นด้วยใบหน้าได้ครบทุกภาพแล้ว${n ? ` (${n})` : ''}` : `พร้อมค้นแล้ว ${d}/${n} ภาพ · เหลืออีก ${n - d}`;
+  $('#fpb').style.width = (n ? Math.min(100, d / n * 100) : full ? 100 : 0) + '%';
+  b.textContent = run ? 'กำลังทำ...' : full ? 'ตรวจอีกครั้ง' : 'ประมวลผลที่เหลือ'; b.disabled = run;
+}
 async function faceStat() {
   try {
     const fx = await faceSync(), l = $('#fl'); if (!l) return;
     const A = new Set(S.acts.map(a => a.id)), n = S.acts.reduce((t, a) => t + (a.count || 0), 0); let d = 0; fx.parts.forEach(p => { if (A.has(p.act)) d += p.ids.length; }); d = Math.min(d, n);
-    l.textContent = `พร้อมค้นหาด้วยใบหน้า ${d}/${n} ภาพ`; $('#fp').max = n || 1; $('#fp').value = d;
+    idxUi(d, n, false);
   } catch {}
 }
 
@@ -680,9 +721,11 @@ function manage() {
   const st = ['เลือกกิจกรรม', 'เลือกรูป', 'อัปโหลด'];
   main.innerHTML = hero('จัดการภาพ', 'เพิ่มภาพเข้ากิจกรรมได้ใน 3 ขั้นตอน', 1)
     + `<ol class="steps">${st.map((t, i) => `<li class="${S.step === i + 1 ? 'on' : S.step > i + 1 ? 'done' : ''}"><i>${S.step > i + 1 ? '✓' : i + 1}</i>${t}</li>`).join('')}</ol><div class="panel" id="p"></div>
-<div class="panel"><b>เครื่องมือเสริม</b>
-<div class="row" style="margin-top:12px"><div style="flex:1 1 240px"><div>ดึงรูปใหม่จาก Google Drive</div><small class="mut">ใช้เมื่อมีคนนำรูปไปใส่ใน Drive เอง</small></div><button class="btn line" data-a="sync">ดึงรูปใหม่</button></div>
-<div class="row" style="margin-top:16px"><div style="flex:1 1 240px"><div id="fl">กำลังตรวจสถานะ...</div><progress id="fp" value="0" max="1"></progress></div><button class="btn line" data-a="idx">ประมวลผลที่เหลือ</button></div></div>`;
+<section class="panel tools"><b>เครื่องมือเสริม</b><p class="mut">ใช้เมื่อรูปใหม่ยังไม่ขึ้น หรือค้นหาด้วยใบหน้าไม่เจอรูปที่เพิ่งอัปโหลด</p>
+<div class="tgrid">
+<div class="tool" id="t-sync"><span class="ti">${CLOUD}</span><div class="tt"><b>ดึงรูปใหม่จาก Google Drive</b><small class="mut">ใช้เมื่อมีคนนำรูปไปใส่ใน Drive เอง</small></div><button class="btn line sm" data-a="sync">ดึงรูปใหม่</button></div>
+<div class="tool" id="t-idx" data-state="todo"><span class="ti">${FACE}</span><div class="tt"><b>เตรียมรูปให้ค้นด้วยใบหน้าได้</b><small class="mut" id="fl">กำลังตรวจสถานะ...</small><div class="tbar"><i id="fpb"></i></div></div><button class="btn line sm" data-a="idx">ประมวลผลที่เหลือ</button></div>
+</div></section>`;
   [s1, s2, s3][S.step - 1](); faceStat();
 }
 function list() {
@@ -696,7 +739,7 @@ ${S.nw ? `<div class="row" style="margin-top:10px"><input id="nt" placeholder="�
 <div class="list" id="ls"></div><div class="foot"><span></span><button class="btn" id="nx1" data-a="to2">ถัดไป: เลือกรูป</button></div>`;
   list(); $('#sq').oninput = e => { S.q = e.target.value; list(); };
 }
-const addFiles = fs => { [...fs].forEach(f => { if (!f.type.startsWith('image/')) return; if (f.size > 30 * 1048576) return toast(f.name + ' ใหญ่เกิน 30 MB'); S.files.push({ f, url: URL.createObjectURL(f), st: 'wait', p: 0 }); }); th(); };
+const addFiles = fs => { [...fs].forEach(f => { if (!f.type.startsWith('image/') && !f.type.startsWith('video/')) return; if (f.size > 30 * 1048576) return toast(f.name + ' ใหญ่เกิน 30 MB'); S.files.push({ f, url: URL.createObjectURL(f), st: 'wait', p: 0 }); }); th(); };
 function th() {
   $('#th').innerHTML = S.files.slice(0, 80).map((x, i) => `<div><img src="${x.url}" alt=""><button data-a="rm" data-id="${i}" aria-label="เอารูปออก">✕</button></div>`).join('');
   const n = S.files.length; $('#nx').disabled = !n; $('#nx').textContent = n ? `อัปโหลด ${n} รูป` : 'เลือกรูปก่อน';
@@ -721,7 +764,7 @@ function s2() {
   const a = S.acts.find(x => x.id === S.sel), pn = (a.photographers || []).map(pf).map(x => x.name || x.email).join(', ') || 'ยังไม่ระบุ';
   $('#p').innerHTML = `<p style="margin:0">กิจกรรม: <b>${esc(a.name)}</b> <a href="#" data-a="to1">เปลี่ยน</a></p>
 <p class="mut" style="margin:8px 0 0;font-size:14px">ช่างภาพ: <b>${esc(pn)}</b> · คุณจะถูกเพิ่มเป็นช่างภาพอัตโนมัติเมื่ออัปโหลด <button type="button" class="btn line sm" data-a="pgm" data-id="${a.id}">เลือกช่างภาพ</button></p>
-${dayPickHtml(a)}<label class="drop" id="dz"><input type="file" id="fi" accept="image/*" multiple hidden><b>ลากรูปมาวางที่นี่</b><span>หรือกดเพื่อเลือกไฟล์ (ไม่เกิน 30 MB ต่อรูป)</span></label>
+${dayPickHtml(a)}<label class="drop" id="dz"><input type="file" id="fi" accept="image/*,video/*" multiple hidden><b>ลากรูปหรือวิดีโอมาวางที่นี่</b><span>หรือกดเพื่อเลือกไฟล์ · รูป ≤30 MB · วิดีโอ ≤30 MB</span></label>
 <p class="mut" id="sm" style="margin:10px 0 0"></p><div class="th" id="th"></div>
 <div class="foot"><button class="btn line" data-a="to1">← ย้อนกลับ</button><button class="btn" id="nx" data-a="to3">เลือกรูปก่อน</button></div>`;
   pills($('#p')); const dz = $('#dz'); dz.ondragover = e => { e.preventDefault(); dz.classList.add('on'); }; dz.ondragleave = () => dz.classList.remove('on');
@@ -729,14 +772,49 @@ ${dayPickHtml(a)}<label class="drop" id="dz"><input type="file" id="fi" accept="
   $('#fi').onchange = e => { addFiles(e.target.files); e.target.value = ''; }; th();
 }
 let sq = 0; const s3q = () => sq || (sq = requestAnimationFrame(() => { sq = 0; s3(); }));
+// v34: หน้าอัปโหลดแบบมีชีวิต · วงแหวนความคืบหน้ารวม + แถวรูปทีละไฟล์ (รูปย่อ · เส้นสแกนตอนวิเคราะห์ใบหน้า · แถบส่งไฟล์ · เครื่องหมายถูกที่วาดขึ้น)
+// โครงหน้าสร้างครั้งเดียว แล้วอัปเดตเฉพาะส่วนที่เปลี่ยน (ไม่วาดทั้งหน้าซ้ำ แอนิเมชันจึงไม่สะดุด)
+const UPC = 2 * Math.PI * 52, CK = '<svg class="ck" viewBox="0 0 24 24" aria-hidden="true"><path pathLength="1" d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+const upRow = (x, i) => `<div class="fr2" id="r${i}" data-st="wait"><span class="th2"><img alt="" hidden></span><span class="nm"><b>${esc(x.f.name)}</b><small>${kb(x.f.size)} · <em>รอคิว</em></small></span><span class="rs"><i class="d"></i><i class="sp"></i>${CK}<b class="x">✕</b></span><i class="up-pb"></i></div>`;
 function s3() {
   if (!$('#p') || S.step !== 3) return;
-  const F = S.files, ok = F.filter(x => x.st === 'ok').length, er = F.filter(x => x.st === 'err').length, done = ok === F.length, sc = $('#fls')?.scrollTop || 0;
-  $('#p').innerHTML = `<p style="margin:0 0 8px"><b>${esc(S.acts.find(a => a.id === S.sel).name)}</b> · ${done ? 'อัปโหลดครบแล้ว 🎉' : `กำลังอัปโหลด ${ok}/${F.length}`}</p><progress value="${ok}" max="${F.length}"></progress>
-<p class="mut" style="font-size:14px">${done ? '<span class="ok">✓</span> สร้างดัชนีใบหน้าให้อัตโนมัติแล้ว' : S.prep ? 'กำลังเตรียมระบบจดจำใบหน้า...' : 'ระบบจะสร้างดัชนีใบหน้าให้เอง กรุณาเปิดหน้านี้ไว้จนเสร็จ'}</p>
-<div id="fls" style="max-height:320px;overflow:auto">${F.map(x => `<div class="fr"><span>${esc(x.f.name)}</span><span class="mut">${kb(x.f.size)}</span>${x.st === 'up' ? `<progress value="${x.p}" max="100"></progress>` : x.st === 'ok' ? '<span class="ok">✓</span>' : x.st === 'err' ? `<span class="err" title="${esc(x.err)}">✕ ล้มเหลว</span>` : '<span class="mut">รอคิว</span>'}</div>`).join('')}</div>
-<div class="foot">${done ? '<button class="btn line" data-a="more">อัปโหลดเพิ่ม</button><a class="btn" href="#act-' + S.sel + (/^\d{4}-/.test(S.upDay || '') ? '~' + S.upDay : '') + '">ดูอัลบั้ม</a>' : er && !S.run ? `<span class="err">${er} รูปอัปโหลดไม่สำเร็จ (เอาเมาส์ชี้ที่ ✕ เพื่อดูสาเหตุ)</span><button class="btn" data-a="retry">ลองใหม่เฉพาะรูปที่ล้มเหลว</button>` : ''}</div>`;
-  if (sc) $('#fls').scrollTop = sc;
+  const u = $('#up3');
+  if (!u || +u.dataset.n !== S.files.length || u.dataset.act !== S.sel) {
+    $('#p').innerHTML = `<div id="up3" class="up3" data-n="${S.files.length}" data-act="${esc(S.sel)}" data-state="idle" data-ft="">
+<div class="up-top"><div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true"><circle class="rg-b" cx="60" cy="60" r="52"/><circle class="rg-f" id="u-rf" cx="60" cy="60" r="52" style="stroke-dasharray:${UPC.toFixed(1)};stroke-dashoffset:${UPC.toFixed(1)}"/><circle class="rg-s" cx="60" cy="60" r="52"/></svg><div class="rc"><b class="up-pc" id="u-pc">0%</b><small id="u-n"></small><svg class="ckm" viewBox="0 0 24 24" aria-hidden="true"><path pathLength="1" d="M5 12.5l4.5 4.5L19 7.5"/></svg></div></div>
+<div class="up-tx"><small>${esc(S.acts.find(a => a.id === S.sel).name)}</small><b id="u-st" role="status" aria-live="polite"></b><span id="u-sub"></span><small id="u-hint">กรุณาเปิดหน้านี้ไว้จนเสร็จ ระบบสร้างดัชนีใบหน้าให้เอง</small></div></div>
+<div id="fls" class="upl">${S.files.map(upRow).join('')}</div><div class="foot" id="u-ft"></div></div>`;
+    S.files.forEach(x => { x._k = null; }); S.upR = [...$('#fls').children];
+    ['wheel', 'touchstart', 'pointerdown'].forEach(ev => $('#fls').addEventListener(ev, () => { S.upPause = true; }, { passive: true }));
+  }
+  s3u();
+}
+function s3u() {
+  const F = S.files, n = F.length, ok = F.filter(x => x.st === 'ok').length, er = F.filter(x => x.st === 'err').length, cur = F.findIndex(x => x.st === 'up'), all = ok === n, fin = all && !S.run;
+  const frac = n ? F.reduce((t, x) => t + (x.st === 'ok' ? 1 : x.st === 'up' && x.ph === 'send' ? (x.p || 0) / 100 : 0), 0) / n : 0;
+  const state = fin ? 'done' : S.prep ? 'prep' : all ? 'save' : S.run ? 'run' : er ? 'err' : 'idle', u = $('#up3'); if (!u) return;
+  u.dataset.state = state;
+  $('#u-rf').style.strokeDashoffset = (UPC * (1 - (fin ? 1 : frac))).toFixed(1);
+  $('#u-pc').textContent = Math.round(frac * 100) + '%'; $('#u-n').textContent = `${ok}/${n} รูป`;
+  const c = cur >= 0 ? F[cur] : null;
+  $('#u-st').textContent = { done: 'อัปโหลดครบแล้ว', save: 'กำลังบันทึกดัชนีใบหน้า...', prep: 'กำลังเตรียมระบบจดจำใบหน้า...', run: `กำลังอัปโหลดรูปที่ ${Math.min(n, Math.max(cur + 1, ok + er + 1))} จาก ${n}`, err: `อัปโหลดสำเร็จ ${ok}/${n} รูป`, idle: 'พร้อมอัปโหลด' }[state];
+  $('#u-sub').textContent = { done: 'สร้างดัชนีใบหน้าให้อัตโนมัติแล้ว', save: 'อีกครู่เดียว', prep: 'ครั้งแรกอาจใช้เวลาสักครู่', run: c ? `${c.ph === 'ana' ? 'วิเคราะห์ใบหน้า' : `ส่งขึ้นระบบ ${c.p || 0}%`} · ${c.f.name}` : '', err: `${er} รูปไม่สำเร็จ`, idle: '' }[state];
+  F.forEach((x, i) => {
+    const st = x.st === 'up' ? x.ph || 'send' : x.st === 'ok' || x.st === 'err' ? x.st : 'wait', k = `${st}|${x.p || 0}|${x.err || ''}`;
+    if (x._k === k) return; const first = !x._k; x._k = k;
+    const r = S.upR[i]; if (!r) return;
+    r.dataset.st = st; r.style.setProperty('--p', (x.p || 0) + '%');
+    r.querySelector('em').textContent = { wait: 'รอคิว', ana: 'วิเคราะห์ใบหน้า...', send: `กำลังส่ง ${x.p || 0}%`, ok: 'เสร็จแล้ว', err: `ล้มเหลว: ${String(x.err || 'ไม่ทราบสาเหตุ').slice(0, 70)}` }[st];
+    r.title = st === 'err' ? x.err || '' : '';
+    const im = r.querySelector('img'); if (st !== 'wait' && x.url && !im.src) { im.src = x.url; im.hidden = false; im.onerror = () => { im.hidden = true; }; }
+    if (st === 'ana' && !S.upPause) { const fl = $('#fls'); fl.scrollTo({ top: Math.max(0, r.offsetTop - fl.clientHeight / 2 + r.offsetHeight / 2), behavior: first ? 'auto' : 'smooth' }); }
+  });
+  const ft = state === 'done' ? 'done' : state === 'err' ? 'err' + er : '';
+  if (u.dataset.ft !== ft) {
+    u.dataset.ft = ft;
+    $('#u-ft').innerHTML = state === 'done' ? '<button class="btn line" data-a="more">อัปโหลดเพิ่ม</button><a class="btn" href="#act-' + S.sel + (/^\d{4}-/.test(S.upDay || '') ? '~' + S.upDay : '') + '">ดูอัลบั้ม</a>'
+      : state === 'err' ? `<span class="err">${er} รูปอัปโหลดไม่สำเร็จ (สาเหตุอยู่ใต้ชื่อไฟล์ของแถวที่ล้มเหลว)</span><button class="btn" data-a="retry">ลองใหม่เฉพาะรูปที่ล้มเหลว</button>` : '';
+  }
 }
 async function post(x, onp) {
   const tk = await auth.currentUser.getIdToken();
@@ -750,12 +828,16 @@ async function post(x, onp) {
   });
 }
 async function run() {
-  if (S.run) return; S.run = true; S.prep = true; s3(); const upAct = S.sel, idxNew = [];
+  if (S.run) return; S.run = true; S.prep = true; S.upPause = false; s3(); const upAct = S.sel, idxNew = [];
   try { await loadModels(); } catch (e) { console.warn(e); } S.prep = false;
   for (const x of S.files) {
-    if (x.st === 'ok') continue; x.st = 'up'; x.p = 0; x.err = ''; s3();
+    if (x.st === 'ok') continue; x.st = 'up'; x.ph = 'ana'; x.p = 0; x.err = ''; s3();
     try {
-      let faces = null; try { faces = descs(await detect(await faceapi.bufferToImage(x.f))); } catch (e) { console.warn(e); }
+      let faces = null;
+      if (x.f.type.startsWith('image/')) {   // วิดีโอข้ามการวิเคราะห์ใบหน้า
+        try { faces = descs(await detect(await faceapi.bufferToImage(x.f))); } catch (e) { console.warn(e); }
+      }
+      x.ph = 'send'; s3();
       const { id } = await post(x, p => { x.p = p; s3q(); });
       if (faces) idxNew.push({ id, faces });
       x.st = 'ok';
@@ -766,6 +848,7 @@ async function run() {
   S.run = false; S.ph = new Map(); try { await loadActs(); } catch {} s3();
 }
 
+addEventListener('beforeunload', e => { if (S.run) { e.preventDefault(); e.returnValue = ''; } });   // v34: กำลังอัปโหลดอยู่ ปิดหน้าแล้วงานค้าง ถามก่อน
 const TM = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'], TD = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
 const ymd = (y, m, d) => `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 function calHtml() {   // ปฏิทินคลิกเลือกวัน: แตะวันเริ่ม แล้วแตะวันสิ้นสุดถ้ากิจกรรมมีหลายวัน (แสดงปี พ.ศ. เก็บเป็น ค.ศ. ภายใน)
@@ -932,12 +1015,12 @@ document.addEventListener('click', async e => {
   else if (k === 'retry') { S.files.forEach(f => f.st === 'err' && (f.st = 'wait')); run(); }
   else if (k === 'more') { S.files = []; S.step = 2; manage(); }
   else if (k === 'sync') {
-    b.disabled = true; toast('กำลังดึงรูปจาก Google Drive...');
+    b.disabled = true; b.textContent = 'กำลังดึง...'; $('#t-sync')?.setAttribute('data-busy', '1'); toast('กำลังดึงรูปจาก Google Drive...');
     try { const r = (await call('syncDrive')()).data; S.ph = new Map(); await loadActs(); toast(`เสร็จแล้ว: ${r.activities} กิจกรรม ${r.photos} ภาพ` + (r.removed ? ` (ลบรายการเก่า ${r.removed})` : '')); if (location.hash === '#manage') manage(); }
-    catch (er) { toast(er.message); } b.disabled = false;
+    catch (er) { toast(er.message); } b.disabled = false; b.textContent = 'ดึงรูปใหม่'; $('#t-sync')?.removeAttribute('data-busy');
   }
   else if (k === 'idx') {
-    if (S.ix) return; S.ix = true;
+    if (S.ix) return; S.ix = true; idxUi(0, 0, true);
     try { await faceBuild(); } catch (er) { toast(er.message); }
     S.ix = false; faceStat();
   }

@@ -566,4 +566,74 @@ body{--fg:#f2f2f0;--ok:#4cc38a;--err:#ff7b6b;--bg:#0c0a08;--card:#1b1916;--line:
 .fbtn:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 @media(max-width:560px){.row>.fbtn{flex:1 1 100%}.c-intro .fbtn{width:100%}}
 @media(prefers-reduced-motion:reduce){.fbtn,.fb-i{transition:none}}
+/* ---- v34 หน้าอัปโหลด: วงแหวนความคืบหน้า + แถวรูปที่มีชีวิต ---- */
+.up-top{display:flex;align-items:center;gap:clamp(14px,4vw,24px);margin-bottom:18px}
+.ring{position:relative;width:104px;height:104px;flex:none}
+.ring>svg{width:100%;height:100%;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:6}
+.rg-b{stroke:var(--line)}
+.rg-f{stroke:var(--fg);stroke-linecap:round;transition:stroke-dashoffset .5s cubic-bezier(.4,0,.2,1),stroke .3s}
+.rg-s{stroke:var(--fg);stroke-linecap:round;stroke-dasharray:24 303;opacity:0;transform-box:fill-box;transform-origin:center}
+.up3[data-state=run] .rg-s,.up3[data-state=prep] .rg-s,.up3[data-state=save] .rg-s{opacity:.4;animation:upr 1.3s linear infinite}
+.up3[data-state=done] .rg-f{stroke:var(--ok)}
+.up3[data-state=done] .ring{animation:uppop .6s var(--sp)}
+.rc{position:absolute;inset:0;display:grid;place-content:center;text-align:center;line-height:1.15;font-variant-numeric:tabular-nums}
+.rc .up-pc{font:500 22px Prompt,Inter,sans-serif}.rc small{font-size:12px;color:var(--mut);margin-top:3px}
+.ckm{display:none;width:44px;height:44px;margin:auto;fill:none;stroke:var(--ok);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;animation:updraw .55s .15s ease-out backwards}
+.up3[data-state=done] .rc>:not(.ckm){display:none}.up3[data-state=done] .ckm{display:block}
+.up-tx{min-width:0;display:flex;flex-direction:column;gap:3px}
+.up-tx>small{font-size:13px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#u-st{font:500 18px/1.35 Prompt,Inter,sans-serif}
+#u-sub{font-size:14px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#u-hint{font-size:12.5px;color:var(--mut);margin-top:4px}
+.up3[data-state=done] #u-hint,.up3[data-state=err] #u-hint,.up3[data-state=idle] #u-hint{display:none}
+.upl{position:relative;max-height:340px;overflow:auto;border-top:1px solid var(--line)}
+.fr2{position:relative;display:flex;align-items:center;gap:12px;padding:9px 4px;border-bottom:1px solid var(--line);font-size:14px;transition:background-color .3s,opacity .3s}
+.fr2[data-st=wait]{opacity:.55}
+.fr2[data-st=ana],.fr2[data-st=send]{background:color-mix(in srgb,var(--fg) 5%,transparent)}
+.th2{position:relative;width:40px;height:40px;flex:none;border-radius:8px;background:var(--card);overflow:hidden}
+.th2 img{width:100%;height:100%;object-fit:cover;display:block;animation:fade .3s}
+.fr2[data-st=ana] .th2::after{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--fg);box-shadow:0 0 8px var(--fg);animation:upscan 1s ease-in-out infinite alternate}
+.nm{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.35}
+.nm b{font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nm small{color:var(--mut);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nm em{font-style:normal}
+.fr2[data-st=err] .nm em{color:var(--err)}
+.rs{width:24px;height:24px;flex:none;display:grid;place-items:center}.rs>*{display:none}
+.rs .d{width:6px;height:6px;border-radius:50%;background:var(--mut)}
+.rs .sp{width:16px;height:16px;border:2px solid var(--fg);border-right-color:transparent;border-radius:50%;animation:upr .7s linear infinite}
+.rs .ck{width:22px;height:22px;fill:none;stroke:var(--ok);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;animation:updraw .4s ease-out}
+.rs .x{color:var(--err);font-weight:400}
+.fr2[data-st=wait] .d,.fr2[data-st=ana] .sp,.fr2[data-st=send] .sp,.fr2[data-st=ok] .ck,.fr2[data-st=err] .x{display:block}
+.up-pb{position:absolute;left:0;bottom:-1px;height:2px;width:0;background:var(--fg);transition:width .25s}
+.fr2[data-st=send] .up-pb{width:var(--p)}
+@keyframes upr{to{transform:rotate(360deg)}}
+@keyframes updraw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes uppop{0%{transform:scale(.88)}100%{transform:none}}
+@keyframes upscan{from{top:0}to{top:calc(100% - 2px)}}
+/* ---- v34 เครื่องมือเสริม: การ์ดเครื่องมือละใบ (ไอคอน · ชื่อ · สถานะ · ปุ่มเดียว) ---- */
+.tools>p{margin:2px 0 14px;font-size:14px}
+.tgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px}
+.tool{display:grid;grid-template-columns:auto 1fr;gap:12px 14px;align-items:center;padding:16px;border:1px solid var(--line);border-radius:14px}
+.ti{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:var(--card);transition:background-color .3s,color .3s}
+.ti .ic{width:22px;height:22px}
+.tt{min-width:0;display:flex;flex-direction:column;gap:2px}.tt b{font-weight:500;font-size:15px}.tt small{font-size:13px}
+.tool>.btn{grid-column:1/-1;justify-content:center}.tool>.btn:disabled{opacity:.75}
+.tbar{height:4px;border-radius:4px;background:var(--line);overflow:hidden;margin-top:8px}
+.tbar i{display:block;height:100%;width:0;background:var(--fg);border-radius:4px;transition:width .4s}
+.tool[data-state=run] .tbar i{background:linear-gradient(90deg,var(--fg) 0 35%,color-mix(in srgb,var(--fg) 40%,var(--bg)) 50%,var(--fg) 65% 100%);background-size:200% 100%;animation:upshim 1.2s linear infinite}
+.tool[data-state=ok] .ti{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.tool[data-state=ok] .tbar i{background:var(--ok)}
+.tool[data-busy] .btn::before,.tool[data-state=run] .btn::before{content:"";width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:upr .7s linear infinite}
+@keyframes upshim{from{background-position:200% 0}to{background-position:-200% 0}}
+@media(prefers-reduced-motion:reduce){.rg-s,.rs .sp,.fr2 .th2::after,.ring,.ckm,.rs .ck,.tool .tbar i,.tool .btn::before{animation:none!important}.rg-f,.up-pb,.tbar i{transition:none}}
 
+
+/* ---- video section in album ---- */
+.alb-sec-hd{display:flex;align-items:center;gap:8px;margin:32px 0 14px;font-size:15px;font-weight:600;color:var(--fg)}
+.alb-sec-hd .ic{width:18px;height:18px;stroke:currentColor;stroke-width:1.8;fill:none;flex:none}
+.alb-sec-hd .sec-cnt{font-size:13px;font-weight:400;color:var(--mut);margin-left:2px}
+.vgrid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr))}
+.vcard{display:flex;flex-direction:column;gap:6px;background:var(--card);border-radius:14px;overflow:hidden}
+.vthumb{width:100%;aspect-ratio:16/9;background:#111;display:block;object-fit:contain}
+.vname{padding:4px 12px 10px;font-size:13px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:700px){.vgrid{grid-template-columns:1fr}}
