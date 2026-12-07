@@ -14,12 +14,24 @@ let _google; const drive = () => { _google ||= require('googleapis').google; ret
   version: 'v3',
   auth: new _google.auth.GoogleAuth({ scopes: ['https://www.googleapis.com/auth/drive'] }),
 }); };
+// access token ของ service account (ใช้เริ่ม resumable session ฝั่งเซิร์ฟเวอร์เท่านั้น ไม่ส่งให้เบราว์เซอร์)
+const driveToken = () => { _google ||= require('googleapis').google; return new _google.auth.GoogleAuth({ scopes: ['https://www.googleapis.com/auth/drive'] }).getAccessToken(); };
 const admins = () => (process.env.ADMIN_EMAILS || '').split(',').map(s => s.trim());
 const okDomain = e => !process.env.ALLOWED_DOMAIN || (e || '').endsWith('@' + process.env.ALLOWED_DOMAIN);
 
 const bkk = t => new Date(t).toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' });   // วันที่ของภาพ (เวลาไทย) จากเวลาที่ภาพถูกอัปโหลดขึ้น Drive
 // วันของภาพ: ฟิลด์ day ที่ระบุเอง ('YYYY-MM-DD' = วันนั้น, 'all' = รวมทั้งหมดไม่แยกวัน) ถ้าไม่มีให้นับจากเวลาที่ภาพขึ้น Drive
 const dayOf = (day, createdTime) => day === 'all' ? '' : day || (createdTime ? bkk(createdTime) : '');
+// v38: นับภาพรายวัน + เลือกปกรายวัน (ps ต้องเรียงตาม createdTime) · covers = { 'YYYY-MM-DD': photoId } ปกรายวันที่แอดมินเลือกเอง (ใช้ถ้าภาพนั้นยังอยู่ในวันนั้นและเป็นภาพ)
+const dayStatsFrom = (ps, date, dateEnd, covers) => {
+  const ds = {}, at = new Map();
+  ps.forEach(p => {
+    const k = dayOf(p.day, p.createdTime), img = p.type !== 'video';
+    if (k && k >= date && k <= dateEnd) { const e = (ds[k] ||= { count: 0 }); e.count++; at.set(p.id, { k, img }); if (!e.coverId && img) e.coverId = p.id; }
+  });
+  Object.entries(covers || {}).forEach(([k, pid]) => { const t = at.get(pid); if (ds[k] && t && t.k === k && t.img) ds[k].coverId = pid; });
+  return ds;
+};
 const isAdmin = async e => !!e && (admins().includes(e) || (await db.doc(`staff/${e}`).get()).exists);   // แอดมินหลักจาก .env + เจ้าหน้าที่ที่เพิ่มในหน้าตั้งค่า (staff/{อีเมล})
 // โครงสร้างใน Drive: ROOT / ปี / "วันเดือนปี ชื่อกิจกรรม" / ภาพ
 const TH = {'ม.ค.':1,'มกราคม':1,'ก.พ.':2,'กุมภาพันธ์':2,'มี.ค.':3,'มีนาคม':3,'เม.ย.':4,'เมษายน':4,'พ.ค.':5,'พฤษภาคม':5,'มิ.ย.':6,'มิถุนายน':6,'ก.ค.':7,'กรกฎาคม':7,'ส.ค.':8,'สิงหาคม':8,'ก.ย.':9,'กันยายน':9,'ต.ค.':10,'ตุลาคม':10,'พ.ย.':11,'พฤศจิกายน':11,'ธ.ค.':12,'ธันวาคม':12};
@@ -33,6 +45,23 @@ function parseName(raw) {
   if (m) {
     const d = +m[1], mo = +m[2], y = be(+m[3]);
     return okd(d, mo) ? { title: m[4] || name, date: iso(y, mo, d), dateEnd: null } : { title: name, date: null, dateEnd: null };
+  }
+  // v39: ช่วงวันแบบตัวเลข "02-04/12/2569 ค่าย" (ข้ามเดือน: "30/11-02/12/2569 ค่าย")
+  m = name.match(/^(\d{1,2})\s*[-–]\s*(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})\s*[-–:]?\s*(.*)$/);
+  if (m) {
+    const d1 = +m[1], d2 = +m[2], mo = +m[3], y = be(+m[4]);
+    if (okd(d1, mo) && okd(d2, mo)) { const a = iso(y, mo, d1), b = iso(y, mo, d2); return { title: m[5] || name, date: a, dateEnd: b > a ? b : null }; }
+    return { title: name, date: null, dateEnd: null };
+  }
+  m = name.match(/^(\d{1,2})[\/.](\d{1,2})\s*[-–]\s*(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})\s*[-–:]?\s*(.*)$/);
+  if (m) {
+    const d1 = +m[1], mo1 = +m[2], d2 = +m[3], mo2 = +m[4], y2 = be(+m[5]);
+    if (okd(d1, mo1) && okd(d2, mo2)) {
+      let y1 = y2; if (iso(y1, mo1, d1) > iso(y2, mo2, d2)) y1 -= 1;   // เช่น 30/12-02/01/2570
+      const a = iso(y1, mo1, d1), b = iso(y2, mo2, d2);
+      return { title: m[6] || name, date: a, dateEnd: b > a ? b : null };
+    }
+    return { title: name, date: null, dateEnd: null };
   }
   m = name.match(new RegExp(`^(\\d{1,2})(?:\\s*(${THKEYS})(?:\\s*(\\d{4}))?)?\\s*[-–]\\s*(\\d{1,2})\\s*(${THKEYS})\\s*(\\d{4})\\s*[-–:]?\\s*(.*)$`));
   if (m) {   // ช่วงหลายวัน
@@ -53,6 +82,23 @@ function parseName(raw) {
   return { title: name, date: null, dateEnd: null };
 }
 
+// v39: รองรับโฟลเดอร์ ROOT / ปี / [เดือน /] กิจกรรม — โฟลเดอร์ปีเป็น "ปี 2569" ได้ (เอาเลข 4 หลักเป็นปี) และมีชั้นเดือนคั่นได้
+// โฟลเดอร์ที่ชื่อขึ้นต้นด้วยวันที่ = กิจกรรม · โฟลเดอร์ที่ชื่อเป็นเดือน (เช่น "12 ธันวาคม") หรือมีกิจกรรมที่มีวันที่อยู่ข้างใน = โฟลเดอร์เดือน ให้ลงไปหากิจกรรมชั้นถัดไป · นอกนั้นเป็นกิจกรรมที่ไม่มีวันที่ (เหมือนเดิม)
+const yearLabel = n => (String(n).match(/\d{4}/) || [String(n).trim()])[0];
+const MONTH_FOLDER = new RegExp(`^\\s*\\d{0,2}\\s*(${THKEYS})\\s*$`);
+async function collectActivities(years, listFolders) {
+  const out = [];
+  for (const y of years) {
+    const year = yearLabel(y.name);
+    for (const f of await listFolders(y.id)) {
+      if (parseName(f.name).date) { out.push({ ...f, year }); continue; }
+      const subs = await listFolders(f.id);
+      if (subs.length && (MONTH_FOLDER.test(f.name) || subs.some(x => parseName(x.name).date))) subs.forEach(x => out.push({ ...x, year }));
+      else out.push({ ...f, year });
+    }
+  }
+  return out;
+}
 exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512MiB' }, wrap(async (req) => {
   if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
   const d = drive();
@@ -69,28 +115,29 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
   const years = await list(`'${process.env.ROOT_FOLDER_ID}' in parents and ${FOLDER}`, 'id,name');
   const seenA = new Set(), seenP = new Set(); let nAct = 0, total = 0;
 
-  for (const y of years) {
-    const acts = await list(`'${y.id}' in parents and ${FOLDER}`, 'id,name');
+  {   // v39: acts = กิจกรรมทั้งหมดที่พบ (รวมที่อยู่ใต้โฟลเดอร์เดือน) พร้อมปีของแต่ละกิจกรรม
+    const acts = await collectActivities(years, id => list(`'${id}' in parents and ${FOLDER}`, 'id,name'));
     for (let i = 0; i < acts.length; i += 5) {
       await Promise.all(acts.slice(i, i + 5).map(async f => {
-        const files = await list(`'${f.id}' in parents and mimeType contains 'image/' and trashed=false`, 'id,name,createdTime');
+        // v36: ดึงวิดีโอด้วย (เดิมดึงเฉพาะ image/ ทำให้เอกสารวิดีโอไม่อยู่ใน seen แล้วถูกลบตอนล้างรายการเก่า)
+        const files = await list(`'${f.id}' in parents and (mimeType contains 'image/' or mimeType contains 'video/') and trashed=false`, 'id,name,createdTime,mimeType');
+        if (!files.length && MONTH_FOLDER.test(f.name)) return;   // v39: โฟลเดอร์เดือนที่ว่าง (ยังไม่มีกิจกรรม) ไม่สร้างเป็นอัลบั้มเปล่า
+        const isVid = p => String(p.mimeType || '').startsWith('video/'), imgs = files.filter(p => !isVid(p));
         const myDay = new Map((await db.collection('photos').where('activityId', '==', f.id).select('day').get()).docs.map(x => [x.id, x.data().day]));   // วันที่ระบุเองตอนอัปโหลด (ซิงก์ไม่ทับ)
         for (let j = 0; j < files.length; j += 400) {
           const batch = db.batch();
           files.slice(j, j + 400).forEach(p => batch.set(db.doc(`photos/${p.id}`),
-            { activityId: f.id, name: p.name, createdTime: p.createdTime }, { merge: true }));
+            { activityId: f.id, name: p.name, createdTime: p.createdTime, ...(isVid(p) ? { type: 'video' } : {}) }, { merge: true }));   // ภาพไม่บันทึก type (เหมือน exports.upload)
           await batch.commit();
         }
         const { title, date, dateEnd } = parseName(f.name);
-        await db.doc(`activities/${f.id}`).set({ name: title, folderName: f.name, ...(date ? { date, dateEnd: dateEnd || null } : {}), year: y.name,
-          count: files.length, coverId: files[0]?.id || null }, { merge: true });
+        const ex = (await db.doc(`activities/${f.id}`).get()).data() || {}, keepCover = !!ex.coverCustom && imgs.some(p => p.id === ex.coverId);   // v38: ปกที่แอดมินเลือกเองไม่ถูกซิงก์ทับ
+        await db.doc(`activities/${f.id}`).set({ name: title, folderName: f.name, ...(date ? { date, dateEnd: dateEnd || null } : {}), year: f.year,
+          count: files.length, coverId: keepCover ? ex.coverId : imgs[0]?.id || null,
+          ...(ex.coverCustom && !keepCover ? { coverCustom: admin.firestore.FieldValue.delete() } : {}) }, { merge: true });   // count รวมวิดีโอ · ปกใช้เฉพาะภาพ (ตรงกับ upload/registerVideo)
         // กิจกรรมหลายวัน: นับภาพและเลือกภาพปกแยกตามวัน (dayStats) เพื่อแสดงแยกรายวันในหน้าเว็บ
         if (date && dateEnd) {
-          const ds = {};
-          [...files].sort((a, b) => (a.createdTime || '').localeCompare(b.createdTime || '')).forEach(p => {
-            const k = dayOf(myDay.get(p.id), p.createdTime);
-            if (k && k >= date && k <= dateEnd) (ds[k] ||= { count: 0, coverId: p.id }).count++;
-          });
+          const ds = dayStatsFrom([...files].sort((a, b) => (a.createdTime || '').localeCompare(b.createdTime || '')).map(p => ({ id: p.id, createdTime: p.createdTime, day: myDay.get(p.id), type: isVid(p) ? 'video' : undefined })), date, dateEnd, ex.dayCovers);
           await db.doc(`activities/${f.id}`).update({ dayStats: ds });
         } else await db.doc(`activities/${f.id}`).update({ dayStats: admin.firestore.FieldValue.delete() });
         seenA.add(f.id); files.forEach(p => seenP.add(p.id)); nAct++; total += files.length;
@@ -137,6 +184,58 @@ exports.image = onRequest({ region: REGION, memory: '512MiB' }, async (req, res)
   } catch (e) { console.error(e); res.status(401).send('unauthorized'); }
 });
 
+// ---------- v36: เล่นวิดีโอแบบสตรีม ----------
+// เดิมโหลดวิดีโอทั้งไฟล์ผ่าน /api/image (Hosting rewrite → ติดเพดาน 60 วินาที และไม่รองรับ Range) จึงเล่นไฟล์ใหญ่ไม่ได้
+// ตอนนี้: 1) เบราว์เซอร์เรียก videoUrl (ต้องล็อกอิน) ได้ลิงก์ชั่วคราวที่เซ็นลายเซ็น  2) <video src> ชี้ไปที่ฟังก์ชัน video โดยตรง (ไม่ผ่าน Hosting)
+// ฟังก์ชัน video รองรับ Range (206) และตัดก้อนละ ≤ 16 MiB จึงไม่ติดเพดานขนาดตอบกลับ/เวลา · <video> ส่ง Authorization header ไม่ได้ จึงใช้ลายเซ็นในลิงก์แทน
+const crypto = require('crypto');
+const VIDEO_TTL = 6 * 3600, VIDEO_CHUNK = 16 * 1048576;
+let _vkey;
+async function videoKey() {   // กุญแจเซ็นลิงก์: สร้างครั้งแรกเก็บใน Firestore (config/videoKey — กฎ Firestore ไม่เปิดให้ไคลเอนต์อ่าน) ไม่ต้องตั้งค่า env เพิ่ม
+  if (_vkey) return _vkey;
+  const ref = db.doc('config/videoKey');
+  try { await ref.create({ k: crypto.randomBytes(32).toString('hex'), at: Date.now() }); } catch (e) { if (e.code !== 6 && !/ALREADY_EXISTS/.test(String(e.message))) throw e; }
+  return (_vkey = (await ref.get()).data().k);
+}
+const vsig = async (id, exp) => crypto.createHmac('sha256', await videoKey()).update(`${id}.${exp}`).digest('hex');
+const safeEq = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+exports.videoUrl = onCall({ region: REGION }, wrap(async (req) => {
+  const email = req.auth?.token?.email;
+  if (!req.auth?.token?.email_verified || !okDomain(email)) throw new HttpsError('permission-denied', 'forbidden');
+  const id = String((req.data || {}).id || '');
+  const ph = id ? await db.doc(`photos/${id}`).get() : null;
+  if (!ph?.exists || ph.data().type !== 'video' || (ph.data().hidden && !(await isAdmin(email)))) throw new HttpsError('not-found', 'ไม่พบวิดีโอ');
+  const exp = Math.floor(Date.now() / 1000) + VIDEO_TTL;
+  const base = `https://${REGION}-${process.env.GCLOUD_PROJECT}.cloudfunctions.net/video`;
+  return { url: `${base}?id=${encodeURIComponent(id)}&e=${exp}&s=${await vsig(id, exp)}`, exp };
+}));
+
+exports.video = onRequest({ region: REGION, memory: '512MiB', timeoutSeconds: 300 }, async (req, res) => {
+  try {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(405).send('GET only');
+    const id = String(req.query.id || ''), exp = Number(req.query.e), sig = String(req.query.s || '');
+    if (!id || !Number.isFinite(exp) || exp < Date.now() / 1000 || !safeEq(sig, await vsig(id, exp))) return res.status(403).send('expired');
+    const ph = await db.doc(`photos/${id}`).get();
+    if (!ph.exists || ph.data().type !== 'video') return res.status(404).send('not found');   // ถ้าถูกซ่อนหลังออกลิงก์แล้ว ลิงก์เดิมยังใช้ได้จนหมดอายุ (≤ 6 ชม.)
+    const d = drive(), range = String(req.headers.range || '');
+    const m = range.match(/^bytes=(\d*)-(\d*)$/);
+    const headers = {};
+    if (m && (m[1] || m[2])) {   // m[1]='' คือ suffix range (bytes=-N) ส่งต่อให้ Drive ตรงๆ
+      if (m[1]) { const a = +m[1], b = m[2] ? Math.min(+m[2], a + VIDEO_CHUNK - 1) : a + VIDEO_CHUNK - 1; headers.Range = `bytes=${a}-${b}`; }
+      else headers.Range = range;
+    }
+    const r = await d.files.get({ fileId: id, alt: 'media', supportsAllDrives: true }, { responseType: 'stream', headers, validateStatus: s => s < 400 || s === 416 });
+    res.status(r.status);
+    for (const h of ['content-type', 'content-length', 'content-range']) if (r.headers[h]) res.set(h, r.headers[h]);
+    res.set({ 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600' });
+    if (!r.headers['content-type']) res.set('Content-Type', 'video/mp4');
+    if (req.method === 'HEAD') { r.data.destroy(); return res.end(); }
+    r.data.on('error', e => { console.error(e); res.destroy(); }); res.on('close', () => r.data.destroy());   // ผู้ชมเลื่อน/ปิดวิดีโอ → เลิกดึงจาก Drive ทันที
+    r.data.pipe(res);
+  } catch (e) { console.error(e); if (!res.headersSent) res.status(500).send('error'); else res.destroy(); }
+});
+
 // ---------- แอดมิน: สร้างโฟลเดอร์กิจกรรม + อัปโหลดภาพจากเว็บ ----------
 const THAB = ['', 'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
 const esc = x => String(x).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -167,7 +266,7 @@ exports.createActivity = onCall({ region: REGION }, wrap(async (req) => {
   }
   const d = drive(), root = process.env.ROOT_FOLDER_ID;
   const found = await d.files.list({
-    q: `'${root}' in parents and name='${esc(y)}' and mimeType='${FOLDER_MIME}' and trashed=false`,
+    q: `'${root}' in parents and (name='${esc(y)}' or name='${esc('ปี ' + y)}') and mimeType='${FOLDER_MIME}' and trashed=false`,
     fields: 'files(id)', supportsAllDrives: true, includeItemsFromAllDrives: true, corpora: 'allDrives' });
   let yearId = found.data.files[0]?.id;
   if (!yearId) yearId = (await d.files.create({ requestBody: { name: y, mimeType: FOLDER_MIME, parents: [root] },
@@ -178,21 +277,169 @@ exports.createActivity = onCall({ region: REGION }, wrap(async (req) => {
   return { id: f.id, name: t, year: y };
 }));
 
-// แอดมิน/เจ้าหน้าที่: แก้ไขวันที่ของกิจกรรม (วันเดียวหรือช่วงวัน) พร้อมเปลี่ยนชื่อโฟลเดอร์ใน Drive ให้ตรงกัน
-exports.updateActivity = onCall({ region: REGION }, wrap(async (req) => {
+// แอดมิน/เจ้าหน้าที่: แก้ไขชื่อและ/หรือวันที่ของกิจกรรม (วันเดียวหรือช่วงวัน) พร้อมเปลี่ยนชื่อโฟลเดอร์ใน Drive ให้ตรงกัน
+// v37: รับ name ได้ (ส่งเฉพาะ name หรือเฉพาะ date ก็ได้) และคำนวณ dayStats ใหม่เมื่อช่วงวันเปลี่ยน
+async function dayStatsFor(id, date, dateEnd, covers) {
+  const ps = (await db.collection('photos').where('activityId', '==', id).select('day', 'createdTime', 'type').get()).docs
+    .map(x => ({ id: x.id, ...x.data() })).sort((a, b) => (a.createdTime || '').localeCompare(b.createdTime || ''));
+  return dayStatsFrom(ps, date, dateEnd, covers);
+}
+exports.updateActivity = onCall({ region: REGION, timeoutSeconds: 120 }, wrap(async (req) => {
   if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
-  const { id, date, dateEnd } = req.data || {};
+  const { id, name, date, dateEnd } = req.data || {};
   const okIso = v => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || '')); if (!m) return false; const t = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])); return +m[1] >= 1900 && +m[1] <= 2200 && t.getUTCMonth() === +m[2] - 1 && t.getUTCDate() === +m[3]; };
-  if (!id || !okIso(date)) throw new HttpsError('invalid-argument', 'วันที่ไม่ถูกต้อง (ใช้ปี ค.ศ.)');
-  if (dateEnd && !okIso(dateEnd)) throw new HttpsError('invalid-argument', 'วันที่สิ้นสุดไม่ถูกต้อง');
+  if (!id) throw new HttpsError('invalid-argument', 'ข้อมูลไม่ถูกต้อง');
+  const hasName = name !== undefined && name !== null, hasDate = !!date;
+  if (!hasName && !hasDate) throw new HttpsError('invalid-argument', 'ไม่มีข้อมูลที่จะแก้ไข');
+  if (hasDate && !okIso(date)) throw new HttpsError('invalid-argument', 'วันที่ไม่ถูกต้อง (ใช้ปี ค.ศ.)');
+  if (hasDate && dateEnd && !okIso(dateEnd)) throw new HttpsError('invalid-argument', 'วันที่สิ้นสุดไม่ถูกต้อง');
+  const newName = hasName ? String(name).replace(/\s+/g, ' ').trim() : null;
+  if (hasName && (!newName || newName.length > 200)) throw new HttpsError('invalid-argument', 'ชื่ออัลบั้มต้องไม่ว่างและยาวไม่เกิน 200 ตัวอักษร');
   const ref = db.doc(`activities/${String(id)}`), snap = await ref.get();
   if (!snap.exists) throw new HttpsError('not-found', 'ไม่พบกิจกรรม');
-  const isoEnd = dateEnd && String(dateEnd) > date ? String(dateEnd) : null, folderName = folderDate(date, isoEnd) + ' ' + (snap.data().name || '');
+  const cur = snap.data(), title = hasName ? newName : (cur.name || '');
+  const nd = hasDate ? String(date) : (cur.date || null);
+  const ne = hasDate ? (dateEnd && String(dateEnd) > nd ? String(dateEnd) : null) : (cur.dateEnd || null);
+  const folderName = nd ? folderDate(nd, ne) + ' ' + title : title;
   let renamed = true;
   try { await drive().files.update({ fileId: String(id), requestBody: { name: folderName }, fields: 'id', supportsAllDrives: true }); }
   catch (e) { renamed = false; console.error('rename folder failed', e.message); }   // ต้องมีสิทธิ์ Content manager ถึงจะเปลี่ยนชื่อโฟลเดอร์ได้
-  await ref.update({ date, dateEnd: isoEnd, ...(renamed ? { folderName } : {}) });
-  return { date, dateEnd: isoEnd, folderName, renamed };
+  const upd = { name: title, ...(renamed ? { folderName } : {}) };
+  if (nd) { upd.date = nd; upd.dateEnd = ne; }
+  let dayStats = null;
+  if (nd && ne) { dayStats = await dayStatsFor(String(id), nd, ne, cur.dayCovers); upd.dayStats = dayStats; }
+  else if (nd) upd.dayStats = admin.firestore.FieldValue.delete();
+  await ref.update(upd);
+  return { name: title, date: nd, dateEnd: ne, folderName: renamed ? folderName : cur.folderName || null, renamed, dayStats };
+}));
+
+// ---------- v38: ปกอัลบั้ม · ลบภาพรายภาพ · ย้ายภาพ (ข้ามวัน/ข้ามอัลบั้ม) ----------
+const MAX_PHOTOS_OP = 300;
+const FXC = 'faceidx';
+// ดัชนีใบหน้า: เอกสารย่อย { act, ids[], fp[], fd(base64 ของ Int8 128 ค่าต่อใบหน้า) } รูปแบบเดียวกับฝั่งเว็บ
+const fxDecode = d => {
+  const buf = d.fd ? Buffer.from(d.fd, 'base64') : Buffer.alloc(0), m = new Map((d.ids || []).map(id => [id, []]));
+  (d.fp || []).forEach((pi, i) => m.get(d.ids[pi]).push(buf.subarray(i * 128, i * 128 + 128)));
+  return m;
+};
+const fxEncode = m => {
+  const ids = [], fp = [], fs = [];
+  for (const [id, faces] of m) { faces.forEach(f => { fp.push(ids.length); fs.push(f); }); ids.push(id); }
+  return { v: 1, ids, fp, fd: Buffer.concat(fs).toString('base64') };
+};
+// ดึงรายการของภาพ ids ออกจากดัชนีของอัลบั้ม act คืน Map(photoId -> [Buffer]) ของที่ดึงออกมา
+async function fxPull(act, ids) {
+  const out = new Map(), snap = await db.collection(FXC).where('act', '==', act).get(), b = db.batch(); let n = 0;
+  for (const s of snap.docs) {
+    const m = fxDecode(s.data()); let hit = false;
+    for (const id of ids) if (m.has(id)) { out.set(id, m.get(id)); m.delete(id); hit = true; }
+    if (hit) { b.set(s.ref, { act, ...fxEncode(m), upd: admin.firestore.FieldValue.serverTimestamp() }); n++; }
+  }
+  if (n) await b.commit();
+  return out;
+}
+async function fxPush(act, entries) {   // เพิ่มรายการเป็นเอกสารย่อยใหม่ (ฝั่งเว็บรวม/จัดชุดใหม่เองตอนเขียนดัชนีรอบถัดไป)
+  if (!entries.size) return;
+  const parts = []; let cur = null, faces = 0;
+  for (const [id, fs] of entries) {
+    if (!cur || cur.size >= 600 || (cur.size && faces + fs.length > 3000)) { cur = new Map(); parts.push(cur); faces = 0; }
+    cur.set(id, fs); faces += fs.length;
+  }
+  const b = db.batch(), tag = Date.now().toString(36);
+  parts.forEach((m, k) => b.set(db.collection(FXC).doc(`${act}_m${tag}${k}`), { act, ...fxEncode(m), upd: admin.firestore.FieldValue.serverTimestamp() }));
+  await b.commit();
+}
+// คำนวณจำนวนภาพ ปก และ dayStats ของอัลบั้มใหม่จากภาพที่มีจริง (คงปกที่แอดมินเลือกเองไว้ถ้าภาพนั้นยังอยู่)
+async function refreshActivity(id) {
+  const ref = db.doc(`activities/${id}`), snap = await ref.get(); if (!snap.exists) return null;
+  const a = snap.data();
+  const ps = (await db.collection('photos').where('activityId', '==', id).select('day', 'createdTime', 'type').get()).docs
+    .map(x => ({ id: x.id, ...x.data() })).sort((x, y) => (x.createdTime || '').localeCompare(y.createdTime || ''));
+  const imgs = ps.filter(p => p.type !== 'video'), keep = !!a.coverCustom && imgs.some(p => p.id === a.coverId);
+  const upd = { count: ps.length, coverId: keep ? a.coverId : imgs[0]?.id || null };
+  if (a.coverCustom && !keep) upd.coverCustom = admin.firestore.FieldValue.delete();
+  let dayStats = null;
+  if (a.date && a.dateEnd) { dayStats = dayStatsFrom(ps, a.date, a.dateEnd, a.dayCovers); upd.dayStats = dayStats; }
+  else if (a.dayStats) upd.dayStats = admin.firestore.FieldValue.delete();
+  await ref.update(upd);
+  return { count: upd.count, coverId: upd.coverId, dayStats };
+}
+const photoIdList = ids => [...new Set((Array.isArray(ids) ? ids : []).map(x => String(x)).filter(Boolean))].slice(0, MAX_PHOTOS_OP);
+const errMsg = e => e.errors?.[0]?.message || e.message;
+const isoDay = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+
+// ตั้งภาพปกอัลบั้ม (หรือปกของวันหนึ่งในอัลบั้มหลายวันถ้าส่ง day) ปกที่ตั้งเองไม่ถูกซิงก์/ลบภาพอื่นทับ
+exports.setCover = onCall({ region: REGION }, wrap(async (req) => {
+  if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
+  const { id, photoId, day } = req.data || {}, aid = String(id || ''), pid = String(photoId || '');
+  if (!aid || !pid) throw new HttpsError('invalid-argument', 'ข้อมูลไม่ถูกต้อง');
+  const [act, ph] = await Promise.all([db.doc(`activities/${aid}`).get(), db.doc(`photos/${pid}`).get()]);
+  if (!act.exists) throw new HttpsError('not-found', 'ไม่พบอัลบั้ม');
+  if (!ph.exists || ph.data().activityId !== aid) throw new HttpsError('not-found', 'ไม่พบภาพในอัลบั้มนี้');
+  const p = ph.data(), a = act.data();
+  if (p.type === 'video') throw new HttpsError('invalid-argument', 'วิดีโอใช้เป็นปกไม่ได้');
+  if (p.hidden) throw new HttpsError('failed-precondition', 'ภาพที่ซ่อนอยู่ใช้เป็นปกไม่ได้ (ผู้ใช้ทั่วไปจะมองไม่เห็นปก) ให้แสดงภาพก่อน');
+  if (day) {
+    const k = dayOf(p.day, p.createdTime);
+    if (!(a.date && a.dateEnd) || k !== String(day) || k < a.date || k > a.dateEnd) throw new HttpsError('failed-precondition', 'ภาพนี้ไม่ได้อยู่ในวันที่เลือก');
+    await act.ref.update({ [`dayStats.${k}.coverId`]: pid, [`dayCovers.${k}`]: pid });
+    return { day: k, coverId: pid };
+  }
+  await act.ref.update({ coverId: pid, coverCustom: true });
+  return { coverId: pid };
+}));
+
+// ลบภาพรายภาพ: ย้ายไฟล์ใน Drive ไปถังขยะก่อน ไฟล์ที่ย้ายไม่ได้จะไม่ถูกลบจากเว็บ แล้วหักจำนวนภาพ/ปก/ดัชนีใบหน้าให้ตรง
+exports.deletePhotos = onCall({ region: REGION, timeoutSeconds: 300, memory: '512MiB' }, wrap(async (req) => {
+  if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
+  const list = photoIdList(req.data?.ids);
+  if (!list.length) throw new HttpsError('invalid-argument', 'ยังไม่ได้เลือกภาพ');
+  const have = (await Promise.all(list.map(i => db.doc(`photos/${i}`).get()))).filter(d => d.exists);
+  if (!have.length) return { deleted: 0, failed: 0 };
+  const d = drive(), ok = [], failed = [];
+  for (let i = 0; i < have.length; i += 5) await Promise.all(have.slice(i, i + 5).map(async x => {
+    try { await d.files.update({ fileId: x.id, requestBody: { trashed: true }, fields: 'id', supportsAllDrives: true }); ok.push(x); }
+    catch (e) { if (e.code === 404 || e.status === 404) ok.push(x); else failed.push(errMsg(e)); }   // 404 = ไม่มีใน Drive แล้ว ลบฝั่งเว็บต่อได้
+  }));
+  if (!ok.length) throw new HttpsError('failed-precondition', 'ย้ายไฟล์ใน Drive ไปถังขยะไม่ได้ (service account ต้องเป็น Content manager): ' + failed[0]);
+  for (let i = 0; i < ok.length; i += 400) { const b = db.batch(); ok.slice(i, i + 400).forEach(x => b.delete(x.ref)); await b.commit(); }
+  const by = new Map(); ok.forEach(x => { const a = x.data().activityId; (by.get(a) || by.set(a, []).get(a)).push(x.id); });
+  for (const [act, ids] of by) { await fxPull(act, new Set(ids)); await refreshActivity(act); }
+  return { deleted: ok.length, failed: failed.length, error: failed[0] || null };
+}));
+
+// ย้ายภาพ: เปลี่ยนวันในอัลบั้มหลายวัน (day = 'YYYY-MM-DD' | 'all' | '' = ตามเวลาอัปโหลด) และ/หรือย้ายไปอัลบั้มอื่น (to)
+// ย้ายอัลบั้มแล้วใช้วันตามเวลาอัปโหลด เว้นแต่ส่ง day ที่อยู่ในช่วงของอัลบั้มปลายทาง · ข้อมูลใบหน้าย้ายตามไปโดยไม่ต้องตรวจจับใหม่
+exports.movePhotos = onCall({ region: REGION, timeoutSeconds: 300, memory: '512MiB' }, wrap(async (req) => {
+  if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
+  const { to, day } = req.data || {}, list = photoIdList(req.data?.ids);
+  if (!list.length) throw new HttpsError('invalid-argument', 'ยังไม่ได้เลือกภาพ');
+  const docs = await Promise.all(list.map(i => db.doc(`photos/${i}`).get()));
+  if (docs.some(x => !x.exists)) throw new HttpsError('not-found', 'ไม่พบภาพบางภาพ (อาจถูกลบหรือย้ายไปแล้ว) ลองโหลดหน้าใหม่');
+  const from = docs[0].data().activityId;
+  if (docs.some(x => x.data().activityId !== from)) throw new HttpsError('invalid-argument', 'ต้องเลือกภาพจากอัลบั้มเดียวกัน');
+  const dest = to && String(to) !== from ? String(to) : from;
+  const dAct = await db.doc(`activities/${dest}`).get();
+  if (!dAct.exists) throw new HttpsError('not-found', 'ไม่พบอัลบั้มปลายทาง');
+  const ad = dAct.data(), dq = String(day || '');
+  if (dq && !(ad.date && ad.dateEnd && (dq === 'all' || (isoDay(dq) && dq >= ad.date && dq <= ad.dateEnd)))) throw new HttpsError('invalid-argument', 'วันที่ไม่ถูกต้องสำหรับอัลบั้มนี้');
+  const moved = [], failed = [];
+  if (dest !== from) {
+    const d = drive();
+    for (let i = 0; i < list.length; i += 5) await Promise.all(list.slice(i, i + 5).map(async pid => {
+      try { await d.files.update({ fileId: pid, addParents: dest, removeParents: from, fields: 'id', supportsAllDrives: true }); moved.push(pid); }
+      catch (e) { failed.push(errMsg(e)); }
+    }));
+    if (!moved.length) throw new HttpsError('failed-precondition', 'ย้ายไฟล์ใน Drive ไม่ได้ (service account ต้องเป็น Content manager): ' + failed[0]);
+  } else moved.push(...list);
+  for (let i = 0; i < moved.length; i += 400) {
+    const b = db.batch();
+    moved.slice(i, i + 400).forEach(pid => b.update(db.doc(`photos/${pid}`), { ...(dest !== from ? { activityId: dest } : {}), day: dq || admin.firestore.FieldValue.delete() }));
+    await b.commit();
+  }
+  if (dest !== from) await fxPush(dest, await fxPull(from, new Set(moved)));
+  await refreshActivity(from); if (dest !== from) await refreshActivity(dest);
+  return { moved: moved.length, failed: failed.length, error: failed[0] || null };
 }));
 
 // ---------- ช่างภาพของกิจกรรม (activities/{id}.photographers = [{email,name,photo}]) ----------
@@ -289,3 +536,55 @@ exports.upload = onRequest({ region: REGION, cors: true, memory: '1GiB', timeout
     res.json({ id: p.id, name: p.name });
   } catch (e) { console.error(e); res.status(500).send(String(e.message || e).slice(0, 200)); }
 });
+
+// ---------- วิดีโอขนาดใหญ่: เบราว์เซอร์อัปโหลดตรงเข้า Drive (ไม่ผ่าน Cloud Functions จึงไม่ติดเพดาน ~32 MB) ----------
+// 1) uploadVideoUrl  เริ่ม resumable session ด้วยสิทธิ์ service account แล้วส่ง session URL กลับไป
+//    (URL นี้เป็นกุญแจในตัว: เบราว์เซอร์ PUT ไฟล์เข้าได้เลยโดยไม่ต้องมี token และใช้ได้ราว 1 สัปดาห์; ตัว token ของ service account ไม่หลุดออกไป)
+// 2) เบราว์เซอร์ PUT ไฟล์เป็นก้อนๆ เข้า URL นั้นเอง
+// 3) registerVideo   ตรวจกับ Drive ว่าไฟล์มีจริงและอยู่ในโฟลเดอร์กิจกรรมนี้ แล้วค่อยบันทึกลง Firestore (ทำซ้ำได้ ไม่นับซ้ำ)
+exports.uploadVideoUrl = onCall({ region: REGION }, wrap(async (req) => {
+  if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
+  const { activityId, name, type, size } = req.data || {};
+  const id = String(activityId || ''), fname = String(name || '').trim().slice(0, 255), mime = String(type || ''), bytes = Number(size);
+  if (!id || !fname || !mime.startsWith('video/') || !Number.isSafeInteger(bytes) || bytes <= 0) throw new HttpsError('invalid-argument', 'ข้อมูลวิดีโอไม่ถูกต้อง');
+  if (!(await db.doc(`activities/${id}`).get()).exists) throw new HttpsError('not-found', 'ไม่พบกิจกรรม');
+  // Drive จะเปิด CORS ให้ session URL ก็ต่อเมื่อเริ่ม session พร้อม Origin ของหน้าเว็บที่จะอัปโหลด
+  let origin; try { origin = new URL(req.rawRequest?.headers?.origin || '').origin; } catch { throw new HttpsError('failed-precondition', 'ไม่พบ Origin ของหน้าเว็บ'); }
+  const r = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id', {
+    method: 'POST', redirect: 'manual',
+    headers: { Authorization: 'Bearer ' + await driveToken(), 'Content-Type': 'application/json; charset=UTF-8', Origin: origin,
+      'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(bytes) },
+    body: JSON.stringify({ name: fname, parents: [id] }) });
+  const url = r.headers.get('location');
+  if (!r.ok || !url) throw new HttpsError('failed-precondition', 'Drive: ' + ((await r.text()).slice(0, 200) || r.status));
+  return { url };
+}));
+
+exports.registerVideo = onCall({ region: REGION }, wrap(async (req) => {
+  const email = req.auth?.token?.email;
+  if (!(await isAdmin(email))) throw new HttpsError('permission-denied', 'admin only');
+  const { activityId, fileId, day } = req.data || {};
+  const aid = String(activityId || ''), fid = String(fileId || '');
+  if (!aid || !fid) throw new HttpsError('invalid-argument', 'ข้อมูลไม่ถูกต้อง');
+  // ไม่เชื่อ fileId จากเบราว์เซอร์: ต้องมีอยู่จริงใน Drive เป็นวิดีโอ และอยู่ในโฟลเดอร์ของกิจกรรมนี้ (กันลงทะเบียนไฟล์อื่นของ service account)
+  let p;
+  try { p = (await drive().files.get({ fileId: fid, fields: 'id,name,mimeType,parents,createdTime', supportsAllDrives: true })).data; }
+  catch (e) { if (e.code === 404 || e.status === 404) throw new HttpsError('not-found', 'ไม่พบไฟล์ใน Drive (การอัปโหลดอาจยังไม่เสร็จ)'); throw e; }
+  if (!(p.parents || []).includes(aid) || !String(p.mimeType || '').startsWith('video/')) throw new HttpsError('failed-precondition', 'ไฟล์นี้ไม่ใช่วิดีโอในกิจกรรมที่เลือก');
+  const actRef = db.doc(`activities/${aid}`), phRef = db.doc(`photos/${fid}`), tok = req.auth.token;
+  await db.runTransaction(async t => {
+    const [ph, act] = await Promise.all([t.get(phRef), t.get(actRef)]);
+    if (!act.exists) throw new HttpsError('not-found', 'ไม่พบกิจกรรม');
+    if (ph.exists) return;   // เคยบันทึกแล้ว (เรียกซ้ำจากการลองใหม่) ไม่นับซ้ำ
+    const ad = act.data(), dq = String(day || ''), multi = !!(ad.date && ad.dateEnd);   // กติกาวันของภาพเหมือน exports.upload
+    const dayField = multi && (dq === 'all' || (/^\d{4}-\d{2}-\d{2}$/.test(dq) && dq >= ad.date && dq <= ad.dateEnd)) ? dq : null;
+    const inc = admin.firestore.FieldValue.increment(1), dk = dayOf(dayField, p.createdTime);
+    const inRange = multi && dk && dk >= ad.date && dk <= ad.dateEnd;
+    const pgs = ad.photographers || [];
+    t.set(phRef, { activityId: aid, name: p.name, createdTime: p.createdTime, type: 'video', ...(dayField ? { day: dayField } : {}) });
+    t.update(actRef, { count: inc,   // วิดีโอไม่เป็นปกอัลบั้ม
+      ...(inRange ? { [`dayStats.${dk}.count`]: inc } : {}),
+      ...(pgs.some(x => x.email === email) ? {} : { photographers: [...pgs, { email, name: tok.name || email.split('@')[0], photo: tok.picture || '' }] }) });
+  });
+  return { id: p.id, name: p.name };
+}));
