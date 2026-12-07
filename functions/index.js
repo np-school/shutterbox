@@ -17,6 +17,7 @@ let _google; const drive = () => { _google ||= require('googleapis').google; ret
 // access token ของ service account (ใช้เริ่ม resumable session ฝั่งเซิร์ฟเวอร์เท่านั้น ไม่ส่งให้เบราว์เซอร์)
 const driveToken = () => { _google ||= require('googleapis').google; return new _google.auth.GoogleAuth({ scopes: ['https://www.googleapis.com/auth/drive'] }).getAccessToken(); };
 const admins = () => (process.env.ADMIN_EMAILS || '').split(',').map(s => s.trim());
+const roots = () => (process.env.ROOT_FOLDER_ID || '').split(',').map(x => x.trim()).filter(Boolean);   // v40
 const okDomain = e => !process.env.ALLOWED_DOMAIN || (e || '').endsWith('@' + process.env.ALLOWED_DOMAIN);
 
 const bkk = t => new Date(t).toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' });   // วันที่ของภาพ (เวลาไทย) จากเวลาที่ภาพถูกอัปโหลดขึ้น Drive
@@ -112,7 +113,8 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
     return out;
   };
   const FOLDER = "mimeType='application/vnd.google-apps.folder' and trashed=false";
-  const years = await list(`'${process.env.ROOT_FOLDER_ID}' in parents and ${FOLDER}`, 'id,name');
+  // v40: ROOT_FOLDER_ID ใส่ได้หลายโฟลเดอร์คั่นด้วยจุลภาค (เช่น Shared drive เดิม + โฟลเดอร์ใหม่) ถ้าโฟลเดอร์ใดเข้าไม่ได้ ซิงก์จะหยุดด้วย error โดยไม่ลบอะไร
+  const years = (await Promise.all(roots().map(r => list(`'${r}' in parents and ${FOLDER}`, 'id,name')))).flat();
   const seenA = new Set(), seenP = new Set(); let nAct = 0, total = 0;
 
   {   // v39: acts = กิจกรรมทั้งหมดที่พบ (รวมที่อยู่ใต้โฟลเดอร์เดือน) พร้อมปีของแต่ละกิจกรรม
@@ -264,7 +266,7 @@ exports.createActivity = onCall({ region: REGION }, wrap(async (req) => {
     }
     folderName = folderDate(iso, isoEnd) + ' ' + t;
   }
-  const d = drive(), root = process.env.ROOT_FOLDER_ID;
+  const d = drive(), root = roots()[0];   // อัลบั้มที่สร้างจากเว็บอยู่ใต้โฟลเดอร์แรกในรายการเสมอ
   const found = await d.files.list({
     q: `'${root}' in parents and (name='${esc(y)}' or name='${esc('ปี ' + y)}') and mimeType='${FOLDER_MIME}' and trashed=false`,
     fields: 'files(id)', supportsAllDrives: true, includeItemsFromAllDrives: true, corpora: 'allDrives' });
