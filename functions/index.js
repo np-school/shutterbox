@@ -33,6 +33,13 @@ const dayStatsFrom = (ps, date, dateEnd, covers) => {
   Object.entries(covers || {}).forEach(([k, pid]) => { const t = at.get(pid); if (ds[k] && t && t.k === k && t.img) ds[k].coverId = pid; });
   return ds;
 };
+// สิทธิ์เพิ่มภาพ: แอดมิน/เจ้าหน้าที่เสมอ · หรืออัลบั้มที่เปิด memberUpload และผู้ใช้เข้าถึงอัลบั้มนั้นได้ (members = คนในโดเมน, private = อยู่ในรายชื่อ)
+const canUpload = async (tok, ad) => {
+  const e = tok?.email; if (!e) return false;
+  if (await isAdmin(e)) return true;
+  if (!tok.email_verified || !okDomain(e) || !ad || ad.memberUpload !== true) return false;
+  return ad.access === 'private' ? (ad.allowedEmails || []).includes(e.toLowerCase()) : (ad.access || 'members') === 'members';
+};
 const isAdmin = async e => !!e && (admins().includes(e) || (await db.doc(`staff/${e}`).get()).exists);   // แอดมินหลักจาก .env + เจ้าหน้าที่ที่เพิ่มในหน้าตั้งค่า (staff/{อีเมล})
 // โครงสร้างใน Drive: ROOT / ปี / "วันเดือนปี ชื่อกิจกรรม" / ภาพ
 const TH = {'ม.ค.':1,'มกราคม':1,'ก.พ.':2,'กุมภาพันธ์':2,'มี.ค.':3,'มีนาคม':3,'เม.ย.':4,'เมษายน':4,'พ.ค.':5,'พฤษภาคม':5,'มิ.ย.':6,'มิถุนายน':6,'ก.ค.':7,'กรกฎาคม':7,'ส.ค.':8,'สิงหาคม':8,'ก.ย.':9,'กันยายน':9,'ต.ค.':10,'ตุลาคม':10,'พ.ย.':11,'พฤศจิกายน':11,'ธ.ค.':12,'ธันวาคม':12};
@@ -122,7 +129,14 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
     for (let i = 0; i < acts.length; i += 5) {
       await Promise.all(acts.slice(i, i + 5).map(async f => {
         // v36: ดึงวิดีโอด้วย (เดิมดึงเฉพาะ image/ ทำให้เอกสารวิดีโอไม่อยู่ใน seen แล้วถูกลบตอนล้างรายการเก่า)
-        const files = await list(`'${f.id}' in parents and (mimeType contains 'image/' or mimeType contains 'video/') and trashed=false`, 'id,name,createdTime,mimeType');
+        // รวมภาพ/วิดีโอในโฟลเดอร์ย่อยทุกชั้นของกิจกรรมด้วย (เช่น กล้องช่างภาพ / กล้องโรงเรียน)
+        const deep = async (id, depth = 0) => {
+          const items = await list(`'${id}' in parents and trashed=false and (mimeType='${FOLDER_MIME}' or mimeType contains 'image/' or mimeType contains 'video/')`, 'id,name,createdTime,mimeType');
+          let out = items.filter(x => x.mimeType !== FOLDER_MIME);
+          if (depth < 4) for (const sub of items.filter(x => x.mimeType === FOLDER_MIME)) out = out.concat(await deep(sub.id, depth + 1));
+          return out;
+        };
+        const files = await deep(f.id);
         if (!files.length && MONTH_FOLDER.test(f.name)) return;   // v39: โฟลเดอร์เดือนที่ว่าง (ยังไม่มีกิจกรรม) ไม่สร้างเป็นอัลบั้มเปล่า
         const isVid = p => String(p.mimeType || '').startsWith('video/'), imgs = files.filter(p => !isVid(p));
         const myDay = new Map((await db.collection('photos').where('activityId', '==', f.id).select('day').get()).docs.map(x => [x.id, x.data().day]));   // วันที่ระบุเองตอนอัปโหลด (ซิงก์ไม่ทับ)
@@ -161,17 +175,48 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
   return { years: years.length, activities: nAct, photos: total, removed };
 }));
 
-// ส่งภาพจาก Drive ให้ผู้ใช้ที่ล็อกอินแล้วเท่านั้น
+// ตรวจสิทธิ์เข้าถึงอัลบั้ม: คืน true ถ้าผู้ใช้ (อาจเป็น null ถ้าไม่ login) มีสิทธิ์ดูอัลบั้มนั้น
+// access: "public" = ทุกคน, "members" = ในโดเมน (default), "staff" = staff/admin, "private" = allowedEmails
+async function canViewActivity(actData, userEmail) {
+  const a = actData.access;
+  if (a === 'public' || !a) return a === 'public' || (!!userEmail && okDomain(userEmail));
+  if (!userEmail || !okDomain(userEmail)) return false;
+  if (a === 'members') return true;
+  if (a === 'staff') return isAdmin(userEmail);
+  if (a === 'private') {
+    if (await isAdmin(userEmail)) return true;
+    return (actData.allowedEmails || []).includes(userEmail);
+  }
+  return false;
+}
+
+// ส่งภาพจาก Drive — รองรับ public (ไม่ต้อง login) และ members/staff/private (ต้อง login)
 exports.image = onRequest({ region: REGION, memory: '512MiB' }, async (req, res) => {
   try {
+    // พยายาม verify token ถ้ามี (อัลบัม public ไม่บังคับ)
+    let userEmail = null;
     const token = (req.headers.authorization || '').replace('Bearer ', '');
-    const user = await admin.auth().verifyIdToken(token);
-    if (!user.email_verified || !okDomain(user.email)) return res.status(403).send('forbidden');
+    if (token) {
+      try { const u = await admin.auth().verifyIdToken(token); userEmail = u.email_verified ? u.email : null; }
+      catch { /* token ไม่ถูกต้อง ถือว่าไม่ login */ }
+    }
+
     const id = String(req.query.id || '');
     const ph = await db.doc(`photos/${id}`).get();
-    if (!ph.exists || (ph.data().hidden && !(await isAdmin(user.email)))) return res.status(404).send('not found');   // ภาพที่ซ่อนไว้ เห็นได้เฉพาะเจ้าหน้าที่
+    if (!ph.exists) return res.status(404).send('not found');
+    const phData = ph.data();
+
+    // ภาพที่ซ่อนไว้ เห็นได้เฉพาะเจ้าหน้าที่
+    if (phData.hidden && !(userEmail && await isAdmin(userEmail))) return res.status(404).send('not found');
+
+    // เช็คสิทธิ์จากอัลบั้ม
+    const act = await db.doc(`activities/${phData.activityId}`).get();
+    if (!act.exists) return res.status(404).send('not found');
+    if (!(await canViewActivity(act.data(), userEmail))) return res.status(403).send('forbidden');
+
     const size = req.query.size;
-    res.set('Cache-Control', 'private, max-age=86400');
+    const isPublic = act.data().access === 'public';
+    res.set('Cache-Control', isPublic ? 'public, max-age=86400' : 'private, max-age=86400');
     const d = drive();
     if (size === 'thumb' || size === 'mid') {
       const m = await d.files.get({ fileId: id, fields: 'thumbnailLink', supportsAllDrives: true });
@@ -203,11 +248,13 @@ const vsig = async (id, exp) => crypto.createHmac('sha256', await videoKey()).up
 const safeEq = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 exports.videoUrl = onCall({ region: REGION }, wrap(async (req) => {
-  const email = req.auth?.token?.email;
-  if (!req.auth?.token?.email_verified || !okDomain(email)) throw new HttpsError('permission-denied', 'forbidden');
+  const email = req.auth?.token?.email_verified ? req.auth?.token?.email : null;
   const id = String((req.data || {}).id || '');
   const ph = id ? await db.doc(`photos/${id}`).get() : null;
-  if (!ph?.exists || ph.data().type !== 'video' || (ph.data().hidden && !(await isAdmin(email)))) throw new HttpsError('not-found', 'ไม่พบวิดีโอ');
+  if (!ph?.exists || ph.data().type !== 'video' || (ph.data().hidden && !(email && await isAdmin(email)))) throw new HttpsError('not-found', 'ไม่พบวิดีโอ');
+  // เช็คสิทธิ์จากอัลบั้ม
+  const act = await db.doc(`activities/${ph.data().activityId}`).get();
+  if (!act.exists || !(await canViewActivity(act.data(), email))) throw new HttpsError('permission-denied', 'forbidden');
   const exp = Math.floor(Date.now() / 1000) + VIDEO_TTL;
   const base = `https://${REGION}-${process.env.GCLOUD_PROJECT}.cloudfunctions.net/video`;
   return { url: `${base}?id=${encodeURIComponent(id)}&e=${exp}&s=${await vsig(id, exp)}`, exp };
@@ -249,6 +296,32 @@ function folderDate(a, b) {
   const [y2, m2, d2] = b.split('-').map(Number);
   return y1 !== y2 ? `${d1} ${THAB[m1]} ${y1 + 543}-${d2} ${THAB[m2]} ${y2 + 543}` : m1 !== m2 ? `${d1} ${THAB[m1]}-${d2} ${THAB[m2]} ${y2 + 543}` : `${d1}-${d2} ${THAB[m1]} ${y1 + 543}`;
 }
+
+// ---------- ตั้งค่าสิทธิ์การเข้าถึงอัลบั้ม ----------
+// access: "public" = ทุกคน, "members" = ในโดเมน (default), "staff" = staff/admin, "private" = ระบุอีเมล
+// allowedEmails: ใช้เมื่อ access = "private" เป็น array ของ email ที่อนุญาต (นอกจาก staff/admin ที่เข้าได้เสมอ)
+exports.setAccess = onCall({ region: REGION }, wrap(async (req) => {
+  if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
+  const { id, access, allowedEmails, memberUpload } = req.data || {};
+  const aid = String(id || '');
+  if (!aid) throw new HttpsError('invalid-argument', 'ข้อมูลไม่ถูกต้อง');
+  const VALID = ['public', 'members', 'staff', 'private'];
+  if (!VALID.includes(access)) throw new HttpsError('invalid-argument', `access ต้องเป็น ${VALID.join(' | ')}`);
+  const ref = db.doc(`activities/${aid}`);
+  if (!(await ref.get()).exists) throw new HttpsError('not-found', 'ไม่พบอัลบั้ม');
+  const upd = { access };
+  if (access === 'private') {
+    const emails = Array.isArray(allowedEmails) ? [...new Set(allowedEmails.map(e => String(e).trim().toLowerCase()).filter(Boolean))].slice(0, 200) : [];
+    upd.allowedEmails = emails;
+  } else {
+    upd.allowedEmails = admin.firestore.FieldValue.delete();
+  }
+  // memberUpload: ให้ผู้ที่ไม่ใช่แอดมินเพิ่มภาพได้ (ใช้ได้เฉพาะ members/private)
+  const mu = (access === 'members' || access === 'private') && memberUpload === true;
+  upd.memberUpload = mu ? true : admin.firestore.FieldValue.delete();
+  await ref.update(upd);
+  return { id: aid, access, memberUpload: mu, allowedEmails: upd.allowedEmails instanceof admin.firestore.FieldValue ? [] : (upd.allowedEmails || []) };
+}));
 
 exports.createActivity = onCall({ region: REGION }, wrap(async (req) => {
   if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
@@ -429,7 +502,10 @@ exports.movePhotos = onCall({ region: REGION, timeoutSeconds: 300, memory: '512M
   if (dest !== from) {
     const d = drive();
     for (let i = 0; i < list.length; i += 5) await Promise.all(list.slice(i, i + 5).map(async pid => {
-      try { await d.files.update({ fileId: pid, addParents: dest, removeParents: from, fields: 'id', supportsAllDrives: true }); moved.push(pid); }
+      try {
+        const cur = (await d.files.get({ fileId: pid, fields: 'parents', supportsAllDrives: true })).data.parents || [from];   // ภาพอาจอยู่ในโฟลเดอร์ย่อย
+        await d.files.update({ fileId: pid, addParents: dest, removeParents: cur.join(','), fields: 'id', supportsAllDrives: true }); moved.push(pid);
+      }
       catch (e) { failed.push(errMsg(e)); }
     }));
     if (!moved.length) throw new HttpsError('failed-precondition', 'ย้ายไฟล์ใน Drive ไม่ได้ (service account ต้องเป็น Content manager): ' + failed[0]);
@@ -502,10 +578,9 @@ exports.upload = onRequest({ region: REGION, cors: true, memory: '1GiB', timeout
   try {
     if (req.method !== 'POST') return res.status(405).send('POST only');
     const user = await admin.auth().verifyIdToken((req.headers.authorization || '').replace('Bearer ', ''));
-    if (!(await isAdmin(user.email))) return res.status(403).send('admin only');
     const activityId = String(req.query.activityId || '');
     const act = await db.doc(`activities/${activityId}`).get();
-    if (!act.exists) return res.status(404).send('activity not found');
+    if (!act.exists || !(await canUpload(user, act.data()))) return res.status(403).send('ไม่มีสิทธิ์เพิ่มภาพในอัลบั้มนี้');
     const name = decodeURIComponent(req.get('x-file-name') || 'photo.jpg');
     const type = req.get('x-file-type') || 'image/jpeg';
     const isVideo = type.startsWith('video/');
@@ -545,11 +620,11 @@ exports.upload = onRequest({ region: REGION, cors: true, memory: '1GiB', timeout
 // 2) เบราว์เซอร์ PUT ไฟล์เป็นก้อนๆ เข้า URL นั้นเอง
 // 3) registerVideo   ตรวจกับ Drive ว่าไฟล์มีจริงและอยู่ในโฟลเดอร์กิจกรรมนี้ แล้วค่อยบันทึกลง Firestore (ทำซ้ำได้ ไม่นับซ้ำ)
 exports.uploadVideoUrl = onCall({ region: REGION }, wrap(async (req) => {
-  if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
   const { activityId, name, type, size } = req.data || {};
   const id = String(activityId || ''), fname = String(name || '').trim().slice(0, 255), mime = String(type || ''), bytes = Number(size);
   if (!id || !fname || !mime.startsWith('video/') || !Number.isSafeInteger(bytes) || bytes <= 0) throw new HttpsError('invalid-argument', 'ข้อมูลวิดีโอไม่ถูกต้อง');
-  if (!(await db.doc(`activities/${id}`).get()).exists) throw new HttpsError('not-found', 'ไม่พบกิจกรรม');
+  const actSnap = await db.doc(`activities/${id}`).get();
+  if (!actSnap.exists || !(await canUpload(req.auth?.token, actSnap.data()))) throw new HttpsError('permission-denied', 'ไม่มีสิทธิ์เพิ่มภาพในอัลบั้มนี้');
   // Drive จะเปิด CORS ให้ session URL ก็ต่อเมื่อเริ่ม session พร้อม Origin ของหน้าเว็บที่จะอัปโหลด
   let origin; try { origin = new URL(req.rawRequest?.headers?.origin || '').origin; } catch { throw new HttpsError('failed-precondition', 'ไม่พบ Origin ของหน้าเว็บ'); }
   const r = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id', {
@@ -564,10 +639,11 @@ exports.uploadVideoUrl = onCall({ region: REGION }, wrap(async (req) => {
 
 exports.registerVideo = onCall({ region: REGION }, wrap(async (req) => {
   const email = req.auth?.token?.email;
-  if (!(await isAdmin(email))) throw new HttpsError('permission-denied', 'admin only');
   const { activityId, fileId, day } = req.data || {};
   const aid = String(activityId || ''), fid = String(fileId || '');
   if (!aid || !fid) throw new HttpsError('invalid-argument', 'ข้อมูลไม่ถูกต้อง');
+  const pre = await db.doc(`activities/${aid}`).get();
+  if (!pre.exists || !(await canUpload(req.auth?.token, pre.data()))) throw new HttpsError('permission-denied', 'ไม่มีสิทธิ์เพิ่มภาพในอัลบั้มนี้');
   // ไม่เชื่อ fileId จากเบราว์เซอร์: ต้องมีอยู่จริงใน Drive เป็นวิดีโอ และอยู่ในโฟลเดอร์ของกิจกรรมนี้ (กันลงทะเบียนไฟล์อื่นของ service account)
   let p;
   try { p = (await drive().files.get({ fileId: fid, fields: 'id,name,mimeType,parents,createdTime', supportsAllDrives: true })).data; }

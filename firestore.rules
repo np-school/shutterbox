@@ -18,10 +18,43 @@ service cloud.firestore {
       return isStaff() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hidden']);
     }
 
-    match /activities/{id} { allow read: if member(); allow write: if false; }
+    // ---- access control helpers ----
+    // อัลบั้มมีฟิลด์ access: "public" | "members" | "staff" | "private"
+    // ถ้าไม่มีฟิลด์ access ให้ถือว่าเป็น "members" (backward compatible)
+    function actAccess(act) {
+      return act.data.access;
+    }
+    function canReadActivity(act) {
+      let a = act.data.access;
+      // public: ทุกคนดูได้ ไม่ต้อง login
+      return (a == 'public')
+        // members: ต้อง login และเป็นคนในโดเมน (หรือไม่มีฟิลด์ access = default)
+        || (!('access' in act.data) || a == 'members') && member()
+        // staff: เฉพาะเจ้าหน้าที่และแอดมิน
+        || (a == 'staff') && isStaff()
+        // private: allowedEmails ระบุเป็น list ของอีเมล + staff และ admin เห็นเสมอ
+        || (a == 'private') && (isStaff() || (member() && request.auth.token.email in act.data.allowedEmails));
+    }
+
+    match /activities/{id} {
+      allow read: if canReadActivity(resource);
+      allow write: if false;
+    }
+
+    // ภาพ: ต้องดึง activity มาเช็ค access ด้วย (ใช้ get)
+    function canReadPhoto(ph) {
+      let act = get(/databases/$(db)/documents/activities/$(ph.data.activityId));
+      return canReadActivity(act);
+    }
+
     // ดัชนีใบหน้ารายกิจกรรม (ข้อมูลชีวภาพ): อ่านได้เฉพาะสมาชิกโดเมน เขียนได้เฉพาะแอดมิน/เจ้าหน้าที่
     match /faceidx/{id} { allow read: if member(); allow write: if admin() || isStaff(); }
-    match /photos/{id} { allow read: if member(); allow update: if admin() || staff(); allow create, delete: if false; }
+
+    match /photos/{id} {
+      allow read: if canReadPhoto(resource);
+      allow update: if admin() || staff();
+      allow create, delete: if false;
+    }
 
     // ผู้ใช้ที่เคยล็อกอิน: เขียนได้เฉพาะเอกสารของตัวเอง (อีเมลต้องตรงกับบัญชีจริง) อ่านได้เฉพาะแอดมิน/เจ้าหน้าที่
     match /users/{uid} {
