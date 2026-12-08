@@ -109,17 +109,21 @@ if ('serviceWorker' in navigator) {
 const outBtn = $('#out'); if (outBtn) outBtn.onclick = () => signOut(auth);
 $('#file').onchange = $('#cam').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) faceSearch(f); };
 
+let authRun = 0;   // v43: กันผลของรอบเก่าทับรอบใหม่ (เช่น token เก่าหมดอายุแล้วถูกล็อกเอาต์เอง ทำให้ onAuthStateChanged ทำงาน 2 รอบ)
 onAuthStateChanged(auth, async u => {
+  const my = ++authRun;
   if (u && DOMAIN && !u.email.endsWith('@' + DOMAIN)) { main.innerHTML = '<p class="c">ต้องใช้บัญชีโรงเรียน</p>'; return signOut(auth); }
   S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.ph = new Map(); S.fv = null; S.pgData = null; if (!u) { faceClear(); S.me = false; actsDrop(); } else meRefresh();
   if (u && !S.admin) { try { S.admin = (await getDoc(doc(db, 'staff', u.email))).exists(); } catch {} }
+  if (my !== authRun) return;
   if (u) {   // บันทึก lastSeen วันละครั้งต่อเครื่อง (เดิมเขียนทุกครั้งที่เปิดหน้าเว็บ = กินโควต้าเขียน)
     const k = 'seen:' + u.uid, day = new Date().toDateString(); let skip = false; try { skip = localStorage.getItem(k) === day; } catch {}
     if (!skip) setDoc(doc(db, 'users', u.uid), { email: u.email, name: u.displayName || '', photo: u.photoURL || '', lastSeen: serverTimestamp() }, { merge: true }).then(() => { try { localStorage.setItem(k, day); } catch {} }).catch(() => {});
   }
   ['#homeBtn', '#actBtn', '#pgBtn'].forEach(i => $(i).classList.toggle('hide', !u)); ['#adm', '#set'].forEach(i => $(i).classList.toggle('hide', !S.admin)); $('#out').classList.toggle('hide', !u || S.admin);
   main.innerHTML = '<div class="grid acts" style="margin-top:48px">' + '<div class="sk"></div>'.repeat(6) + '</div>';
-  try { await loadActs(); } catch (e) { main.innerHTML = `<p class="c err">โหลดข้อมูลไม่สำเร็จ: ${esc(e.message)}</p>`; return; }
+  try { await loadActs(); } catch (e) { if (my !== authRun) return; main.innerHTML = `<p class="c err">โหลดข้อมูลไม่สำเร็จ: ${esc(e.message)}</p><p class="c"><button class="btn line" id="rt">ลองใหม่</button></p>`; $('#rt').onclick = () => location.reload(); return; }
+  if (my !== authRun) return;
   $('#adm').classList.toggle('hide', !S.user || !(S.admin || S.acts.some(canUp)));   // ผู้ที่ได้รับอนุญาตเพิ่มภาพ (ไม่ใช่แอดมิน) เห็นเมนูจัดการด้วย
   route();
 });
@@ -134,10 +138,12 @@ const loadActs = async force => {
   if (!force) { try { const c = JSON.parse(localStorage.getItem(actsKey()) || 'null'); if (c && Date.now() - c.t < ACTS_TTL && Array.isArray(c.a)) { S.acts = c.a; if (c.p) S.prof = new Map(c.p); return; } } catch {} }
   // ถ้าไม่ login: โหลดเฉพาะอัลบัม public (Firestore rules เปิดให้อ่านได้โดยไม่ต้อง auth)
   // ถ้า login: โหลดทั้งหมด (rules กรองตาม access ให้อัตโนมัติ)
+  const who = S.user ? S.user.uid : '';
   const actQ = S.user
     ? getDocs(collection(db, 'activities'))
     : getDocs(query(collection(db, 'activities'), where('access', '==', 'public')));
   const [a, p] = await Promise.all([actQ, S.user ? getDocs(collection(db, 'profiles')).catch(() => null) : Promise.resolve(null)]);
+  if ((S.user ? S.user.uid : '') !== who) return;   // ผู้ใช้เปลี่ยนระหว่างรอ: ทิ้งผลรอบเก่า
   S.acts = a.docs.map(d => ({ id: d.id, ...d.data() })); if (p) S.prof = new Map(p.docs.map(d => [d.id, d.data()]));
   try { localStorage.setItem(actsKey(), JSON.stringify({ t: Date.now(), a: S.acts, p: p ? [...S.prof] : null })); } catch {}
 };
