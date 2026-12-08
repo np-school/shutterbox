@@ -20,7 +20,8 @@ const UPLOAD_URL = `https://asia-southeast1-${firebaseConfig.projectId}.cloudfun
 
 const app = initializeApp(firebaseConfig), auth = getAuth(app), db = getFirestore(app), fns = getFunctions(app, 'asia-southeast1');
 const $ = s => document.querySelector(s), main = $('#main'), go = h => { location.hash = h; };
-const call = n => httpsCallable(fns, n);
+// เรียก Cloud Function · เมื่อเรียกฟังก์ชันที่แก้ข้อมูลสำเร็จ ล้างแคชรายการอัลบั้ม (ดู loadActs) เพื่อไม่ให้เห็นข้อมูลเก่า
+const call = n => { const f = httpsCallable(fns, n); return async (...a) => { const r = await f(...a); if (!/^(videoUrl|listPhotographers)$/.test(n)) actsDrop(); return r; }; };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const kb = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : (b / 1048576).toFixed(1) + ' MB';
 const hue = a => [...a.id].reduce((s, c) => s + c.charCodeAt(0), 0) % 360;
@@ -109,9 +110,12 @@ $('#file').onchange = $('#cam').onchange = e => { const f = [...e.target.files];
 
 onAuthStateChanged(auth, async u => {
   if (u && DOMAIN && !u.email.endsWith('@' + DOMAIN)) { main.innerHTML = '<p class="c">ต้องใช้บัญชีโรงเรียน</p>'; return signOut(auth); }
-  S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.ph = new Map(); S.fv = null; S.pgData = null; if (!u) { faceClear(); S.me = false; } else meRefresh();
+  S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.ph = new Map(); S.fv = null; S.pgData = null; if (!u) { faceClear(); S.me = false; actsDrop(); } else meRefresh();
   if (u && !S.admin) { try { S.admin = (await getDoc(doc(db, 'staff', u.email))).exists(); } catch {} }
-  if (u) setDoc(doc(db, 'users', u.uid), { email: u.email, name: u.displayName || '', photo: u.photoURL || '', lastSeen: serverTimestamp() }, { merge: true }).catch(() => {});
+  if (u) {   // บันทึก lastSeen วันละครั้งต่อเครื่อง (เดิมเขียนทุกครั้งที่เปิดหน้าเว็บ = กินโควต้าเขียน)
+    const k = 'seen:' + u.uid, day = new Date().toDateString(); let skip = false; try { skip = localStorage.getItem(k) === day; } catch {}
+    if (!skip) setDoc(doc(db, 'users', u.uid), { email: u.email, name: u.displayName || '', photo: u.photoURL || '', lastSeen: serverTimestamp() }, { merge: true }).then(() => { try { localStorage.setItem(k, day); } catch {} }).catch(() => {});
+  }
   ['#homeBtn', '#actBtn', '#pgBtn'].forEach(i => $(i).classList.toggle('hide', !u)); ['#adm', '#set'].forEach(i => $(i).classList.toggle('hide', !S.admin)); $('#out').classList.toggle('hide', !u || S.admin);
   main.innerHTML = '<div class="grid acts" style="margin-top:48px">' + '<div class="sk"></div>'.repeat(6) + '</div>';
   try { await loadActs(); } catch (e) { main.innerHTML = `<p class="c err">โหลดข้อมูลไม่สำเร็จ: ${esc(e.message)}</p>`; return; }
@@ -122,7 +126,11 @@ function landing() { /* ไม่ใช้แล้ว — ผู้ที่ไ
 // สิทธิ์เพิ่มภาพของผู้ใช้ปัจจุบันในอัลบั้ม a (ต้องตรงกับ canUpload ใน functions/index.js — ฝั่งเซิร์ฟเวอร์ตรวจจริงอีกชั้น)
 const canUp = a => !!a && (S.admin || (!!S.user && a.memberUpload === true
   && (a.access === 'private' ? (a.allowedEmails || []).includes((S.user.email || '').toLowerCase()) : (a.access || 'members') === 'members')));
-const loadActs = async () => {
+// ประหยัดโควต้าอ่าน Firestore: จำรายการอัลบั้ม+โปรไฟล์ไว้ในเครื่อง 10 นาที (เดิมอ่านทุกอัลบั้มทุกครั้งที่เปิดหน้าเว็บ) · force = โหลดสดจากเซิร์ฟเวอร์
+const ACTS_TTL = 10 * 60 * 1000, actsKey = () => 'sbx-acts:' + (S.user ? S.user.uid : 'anon');
+function actsDrop() { try { Object.keys(localStorage).filter(k => k.startsWith('sbx-acts:')).forEach(k => localStorage.removeItem(k)); } catch {} }
+const loadActs = async force => {
+  if (!force) { try { const c = JSON.parse(localStorage.getItem(actsKey()) || 'null'); if (c && Date.now() - c.t < ACTS_TTL && Array.isArray(c.a)) { S.acts = c.a; if (c.p) S.prof = new Map(c.p); return; } } catch {} }
   // ถ้าไม่ login: โหลดเฉพาะอัลบัม public (Firestore rules เปิดให้อ่านได้โดยไม่ต้อง auth)
   // ถ้า login: โหลดทั้งหมด (rules กรองตาม access ให้อัตโนมัติ)
   const actQ = S.user
@@ -130,6 +138,7 @@ const loadActs = async () => {
     : getDocs(query(collection(db, 'activities'), where('access', '==', 'public')));
   const [a, p] = await Promise.all([actQ, S.user ? getDocs(collection(db, 'profiles')).catch(() => null) : Promise.resolve(null)]);
   S.acts = a.docs.map(d => ({ id: d.id, ...d.data() })); if (p) S.prof = new Map(p.docs.map(d => [d.id, d.data()]));
+  try { localStorage.setItem(actsKey(), JSON.stringify({ t: Date.now(), a: S.acts, p: p ? [...S.prof] : null })); } catch {}
 };
 // โหลดภาพรายอัลบั้ม (ไม่โหลดทั้งคลัง) — อ่านเฉพาะภาพของกิจกรรมที่เปิด และจำไว้ตลอดเซสชัน
 const loadAlbum = async (id, force) => { const M = (S.ph ||= new Map()); if (force || !M.has(id)) M.set(id, (await getDocs(query(collection(db, 'photos'), where('activityId', '==', id)))).docs.map(d => ({ id: d.id, ...d.data() }))); return M.get(id); };
@@ -683,7 +692,7 @@ async function photoBatch(fn, ids, extra, label) {
 }
 async function reloadAlbum() {   // หลังลบ/ย้ายภาพ: โหลดข้อมูลอัลบั้มและภาพใหม่ให้ตรงกับเซิร์ฟเวอร์
   const id = S.alb.a.id; S.ph = new Map(); if (S.fx) S.fx.at = 0;
-  await loadActs(); const a = S.acts.find(x => x.id === id); if (!a) return go('activities');
+  await loadActs(true); const a = S.acts.find(x => x.id === id); if (!a) return go('activities');
   await loadAlbum(id, true); S.alb = { a, all: albumPhotos(id), day: S.alb.day }; S.pick = new Set(); album();
 }
 async function setCover(day) {
@@ -1287,7 +1296,7 @@ async function run() {
     s3();
   }
   if (idxNew.length) { try { await faceAdd(upAct, idxNew); } catch (e) { console.warn(e); toast('บันทึกดัชนีใบหน้าไม่สำเร็จ กด "ประมวลผลที่เหลือ" ที่หน้าจัดการภายหลัง'); } }
-  S.run = false; S.ph = new Map(); try { await loadActs(); } catch {} s3();
+  S.run = false; S.ph = new Map(); try { await loadActs(true); } catch {} s3();
 }
 
 addEventListener('beforeunload', e => { if (S.run) { e.preventDefault(); e.returnValue = ''; } });   // v34: กำลังอัปโหลดอยู่ ปิดหน้าแล้วงานค้าง ถามก่อน
@@ -1412,7 +1421,7 @@ document.addEventListener('click', async e => {
     const t = $('#nt').value.trim(), d = S.cal.sel, de = S.cal.end || null, y = d ? String(+d.slice(0, 4) + 543) : '';
     if (!t || !d) return toast('ใส่ชื่อกิจกรรมและเลือกวันที่ในปฏิทินก่อน');
     b.disabled = true;
-    try { const r = (await call('createActivity')({ year: y, title: t, date: d, dateEnd: de })).data; await loadActs(); S.sel = r.id; S.nw = false; S.q = ''; S.cal.sel = S.cal.end = ''; S.cal.open = false; s1(); toast('สร้างกิจกรรมแล้ว และเลือกไว้ให้เรียบร้อย'); }
+    try { const r = (await call('createActivity')({ year: y, title: t, date: d, dateEnd: de })).data; await loadActs(true); S.sel = r.id; S.nw = false; S.q = ''; S.cal.sel = S.cal.end = ''; S.cal.open = false; s1(); toast('สร้างกิจกรรมแล้ว และเลือกไว้ให้เรียบร้อย'); }
     catch (er) { b.disabled = false; toast(er.message); }
   }
   else if (k === 'cal') { S.cal.open = !S.cal.open; $('#calw').classList.toggle('hide', !S.cal.open); }
@@ -1454,7 +1463,7 @@ document.addEventListener('click', async e => {
     try {
       const r = (await call('deleteActivity')({ id })).data;
       S.ph = new Map(); S.alb = null; if (S.sel === id) { S.sel = null; S.step = 1; S.files = []; }
-      await loadActs(); toast(`ลบอัลบั้มแล้ว (${r.photos} ภาพ)`); go('activities');
+      await loadActs(true); toast(`ลบอัลบั้มแล้ว (${r.photos} ภาพ)`); go('activities');
     } catch (er) { b.disabled = false; toast(er.message); }
   }
   else if (k === 'to1') { e.preventDefault(); S.step = 1; manage(); }
@@ -1465,7 +1474,7 @@ document.addEventListener('click', async e => {
   else if (k === 'more') { S.files = []; S.step = 2; manage(); }
   else if (k === 'sync') {
     b.disabled = true; b.textContent = 'กำลังดึง...'; $('#t-sync')?.setAttribute('data-busy', '1'); toast('กำลังดึงรูปจาก Google Drive...');
-    try { const r = (await call('syncDrive')()).data; S.ph = new Map(); await loadActs(); toast(`เสร็จแล้ว: ${r.activities} กิจกรรม ${r.photos} ภาพ` + (r.removed ? ` (ลบรายการเก่า ${r.removed})` : '')); if (location.hash === '#manage') manage(); }
+    try { const r = (await call('syncDrive')()).data; S.ph = new Map(); await loadActs(true); toast(`เสร็จแล้ว: ${r.activities} กิจกรรม ${r.photos} ภาพ` + (r.removed ? ` (ลบรายการเก่า ${r.removed})` : '')); if (location.hash === '#manage') manage(); }
     catch (er) { toast(er.message); } b.disabled = false; b.textContent = 'ดึงรูปใหม่'; $('#t-sync')?.removeAttribute('data-busy');
   }
   else if (k === 'idx') {

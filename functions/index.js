@@ -122,7 +122,7 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
   const FOLDER = "mimeType='application/vnd.google-apps.folder' and trashed=false";
   // v40: ROOT_FOLDER_ID ใส่ได้หลายโฟลเดอร์คั่นด้วยจุลภาค (เช่น Shared drive เดิม + โฟลเดอร์ใหม่) ถ้าโฟลเดอร์ใดเข้าไม่ได้ ซิงก์จะหยุดด้วย error โดยไม่ลบอะไร
   const years = (await Promise.all(roots().map(r => list(`'${r}' in parents and ${FOLDER}`, 'id,name')))).flat();
-  const seenA = new Set(), seenP = new Set(); let nAct = 0, total = 0;
+  const seenA = new Set(), seenP = new Set(), cand = [], force = !!req.data?.force; let nAct = 0, total = 0, skipped = 0;
 
   {   // v39: acts = กิจกรรมทั้งหมดที่พบ (รวมที่อยู่ใต้โฟลเดอร์เดือน) พร้อมปีของแต่ละกิจกรรม
     const acts = await collectActivities(years, id => list(`'${id}' in parents and ${FOLDER}`, 'id,name'));
@@ -139,24 +139,32 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
         const files = await deep(f.id);
         if (!files.length && MONTH_FOLDER.test(f.name)) return;   // v39: โฟลเดอร์เดือนที่ว่าง (ยังไม่มีกิจกรรม) ไม่สร้างเป็นอัลบั้มเปล่า
         const isVid = p => String(p.mimeType || '').startsWith('video/'), imgs = files.filter(p => !isVid(p));
-        const myDay = new Map((await db.collection('photos').where('activityId', '==', f.id).select('day').get()).docs.map(x => [x.id, x.data().day]));   // วันที่ระบุเองตอนอัปโหลด (ซิงก์ไม่ทับ)
-        for (let j = 0; j < files.length; j += 400) {
+        const { title, date, dateEnd } = parseName(f.name);
+        files.forEach(p => seenP.add(p.id)); seenA.add(f.id); nAct++; total += files.length;
+        // v41: ประหยัดโควตา Firestore (แผนฟรี อ่าน 50K / เขียน 20K ต่อวัน) — อัลบั้มที่รายการไฟล์ใน Drive ไม่เปลี่ยน (sig ตรงกัน) ข้ามทั้งหมด
+        // เดิมทุกครั้งที่ซิงก์ อ่านภาพทุกใบ 2 รอบ และเขียนทับทุกใบ แม้ไม่มีอะไรเปลี่ยน · ส่ง force: true เพื่อบังคับซิงก์ทุกอัลบั้ม
+        const sig = require('crypto').createHash('md5').update(files.map(p => `${p.id}|${p.name}|${p.createdTime}|${p.mimeType}`).sort().join('\n') + `#${f.name}#${f.year}`).digest('hex');
+        const ex = (await db.doc(`activities/${f.id}`).get()).data() || {};
+        if (!force && ex.syncSig === sig) { skipped++; return; }
+        const old = new Map((await db.collection('photos').where('activityId', '==', f.id).select('name', 'createdTime', 'day', 'type').get()).docs.map(x => [x.id, x.data()]));
+        const myDay = new Map([...old].map(([id, x]) => [id, x.day]));   // วันที่ระบุเองตอนอัปโหลด (ซิงก์ไม่ทับ)
+        const mine = new Set(files.map(p => p.id)); old.forEach((_, id) => mine.has(id) || cand.push(id));   // ผู้ต้องสงสัยว่าถูกลบ (เช็กซ้ำกับทุกอัลบั้มตอนท้าย เผื่อย้ายอัลบั้ม)
+        const chg = files.filter(p => { const o = old.get(p.id); return !o || o.name !== p.name || o.createdTime !== p.createdTime || (o.type === 'video') !== isVid(p); });   // เขียนเฉพาะใหม่/เปลี่ยน
+        for (let j = 0; j < chg.length; j += 400) {
           const batch = db.batch();
-          files.slice(j, j + 400).forEach(p => batch.set(db.doc(`photos/${p.id}`),
+          chg.slice(j, j + 400).forEach(p => batch.set(db.doc(`photos/${p.id}`),
             { activityId: f.id, name: p.name, createdTime: p.createdTime, ...(isVid(p) ? { type: 'video' } : {}) }, { merge: true }));   // ภาพไม่บันทึก type (เหมือน exports.upload)
           await batch.commit();
         }
-        const { title, date, dateEnd } = parseName(f.name);
-        const ex = (await db.doc(`activities/${f.id}`).get()).data() || {}, keepCover = !!ex.coverCustom && imgs.some(p => p.id === ex.coverId);   // v38: ปกที่แอดมินเลือกเองไม่ถูกซิงก์ทับ
+        const keepCover = !!ex.coverCustom && imgs.some(p => p.id === ex.coverId);   // v38: ปกที่แอดมินเลือกเองไม่ถูกซิงก์ทับ
         await db.doc(`activities/${f.id}`).set({ name: title, folderName: f.name, ...(date ? { date, dateEnd: dateEnd || null } : {}), year: f.year,
-          count: files.length, coverId: keepCover ? ex.coverId : imgs[0]?.id || null,
+          count: files.length, coverId: keepCover ? ex.coverId : imgs[0]?.id || null, syncSig: sig,
           ...(ex.coverCustom && !keepCover ? { coverCustom: admin.firestore.FieldValue.delete() } : {}) }, { merge: true });   // count รวมวิดีโอ · ปกใช้เฉพาะภาพ (ตรงกับ upload/registerVideo)
         // กิจกรรมหลายวัน: นับภาพและเลือกภาพปกแยกตามวัน (dayStats) เพื่อแสดงแยกรายวันในหน้าเว็บ
         if (date && dateEnd) {
           const ds = dayStatsFrom([...files].sort((a, b) => (a.createdTime || '').localeCompare(b.createdTime || '')).map(p => ({ id: p.id, createdTime: p.createdTime, day: myDay.get(p.id), type: isVid(p) ? 'video' : undefined })), date, dateEnd, ex.dayCovers);
           await db.doc(`activities/${f.id}`).update({ dayStats: ds });
         } else await db.doc(`activities/${f.id}`).update({ dayStats: admin.firestore.FieldValue.delete() });
-        seenA.add(f.id); files.forEach(p => seenP.add(p.id)); nAct++; total += files.length;
       }));
     }
   }
@@ -164,15 +172,15 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
   // ลบรายการที่ไม่มีใน Drive แล้ว (ข้ามถ้าไม่พบกิจกรรมเลย กันลบทั้งหมดเมื่อเกิดปัญหาสิทธิ์)
   let removed = 0;
   if (nAct > 0) {
-    for (const [col, seen] of [['activities', seenA], ['photos', seenP]]) {
-      const dead = (await db.collection(col).select().get()).docs.filter(x => !seen.has(x.id));
-      for (let i = 0; i < dead.length; i += 400) {
-        const batch = db.batch(); dead.slice(i, i + 400).forEach(x => batch.delete(x.ref)); await batch.commit();
-      }
-      removed += dead.length;
-    }
+    // v41: อ่านเฉพาะรายการที่เกี่ยวข้อง (เดิมสแกนทุกภาพทุกครั้ง) · ภาพที่หายจาก Drive = ผู้ต้องสงสัยจากอัลบั้มที่เปลี่ยน + ภาพในอัลบั้มที่ถูกลบทั้งอัลบั้ม
+    const deadA = (await db.collection('activities').select().get()).docs.filter(x => !seenA.has(x.id));
+    const deadP = new Set(cand.filter(id => !seenP.has(id)));
+    for (const a of deadA) (await db.collection('photos').where('activityId', '==', a.id).select().get()).docs.forEach(x => seenP.has(x.id) || deadP.add(x.id));
+    const refs = [...[...deadP].map(id => db.doc(`photos/${id}`)), ...deadA.map(x => x.ref)];
+    for (let i = 0; i < refs.length; i += 400) { const batch = db.batch(); refs.slice(i, i + 400).forEach(r => batch.delete(r)); await batch.commit(); }
+    removed = refs.length;
   }
-  return { years: years.length, activities: nAct, photos: total, removed };
+  return { years: years.length, activities: nAct, photos: total, removed, skipped };
 }));
 
 // ตรวจสิทธิ์เข้าถึงอัลบั้ม: คืน true ถ้าผู้ใช้ (อาจเป็น null ถ้าไม่ login) มีสิทธิ์ดูอัลบั้มนั้น
