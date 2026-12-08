@@ -746,3 +746,12 @@ main.pol-pg .ym-r button.on{background:var(--ac);border-color:var(--ac);color:#1
 .acx-sw input:checked~i{background:var(--ac)}.acx-sw input:checked~i::after{transform:translateX(18px)}
 .acx-sw:has(input:checked){border-color:var(--ac);background:color-mix(in srgb,var(--ac) 10%,var(--card))}
 .acx-f{flex:none;justify-content:flex-end;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+
+/* v43 · แบบ B+A: กิจกรรมหลายวัน = การ์ดกว้าง 2 ช่อง + ถาดอัลบั้มย่อยแถวเดียว มีเส้นประเชื่อมจากการ์ดแม่ · การ์ดอื่นขึ้นมาเติมช่องว่างด้านล่าง */
+.pol-list{grid-auto-flow:dense}
+.pol-w.multi{grid-column:span 2;grid-row:span 2;max-width:none}
+.pol-w.multi .pol-ph{aspect-ratio:16/10}
+.pol-w.multi .pc-days{position:relative;margin-top:34px;padding:34px 16px 16px;gap:14px;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));background:color-mix(in srgb,var(--card) 80%,transparent);border:1.5px dashed color-mix(in srgb,var(--mut) 55%,transparent);border-radius:18px}
+.pol-w.multi .pc-days::before{content:"";position:absolute;left:50%;top:-34px;height:34px;border-left:2px dashed rgba(255,210,63,.82)}
+.pol-w.multi .pc-days::after{content:"อัลบั้มย่อย · " attr(data-n) " วัน";position:absolute;top:-12px;left:50%;transform:translateX(-50%);padding:3px 12px;border-radius:99px;background:#ffd23f;color:#111;font:600 12px/1.4 Prompt,Inter,sans-serif;white-space:nowrap}
+@media(max-width:560px){.pol-w.multi{grid-column:auto;grid-row:auto;max-width:320px}.pol-w.multi .pc-days{grid-template-columns:repeat(2,minmax(0,1fr))}}

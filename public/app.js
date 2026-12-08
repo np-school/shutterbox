@@ -303,7 +303,7 @@ const pcPgs = a => {
 const pcDays = a => {
   const ds = a.dayStats; if (!rng(a) || !ds) return '';
   const L = Object.keys(ds).filter(k => k >= a.date && k <= a.dateEnd && ds[k].count).sort(); if (!L.length) return '';
-  return `<div class="pc-days">${L.map(k => `<a href="#act-${a.id}~${k}"><span class="pw">${ds[k].coverId ? lazy(ds[k].coverId) : '<span class="ph"></span>'}</span><b>วันที่ ${dayNo(a, k)}</b><span>${WDS[dow(k)]} ${sday(k)}</span><i>${ds[k].count} ภาพ</i></a>`).join('')}</div>`;
+  return `<div class="pc-days" data-n="${L.length}">${L.map(k => `<a href="#act-${a.id}~${k}"><span class="pw">${ds[k].coverId ? lazy(ds[k].coverId) : '<span class="ph"></span>'}</span><b>วันที่ ${dayNo(a, k)}</b><span>${WDS[dow(k)]} ${sday(k)}</span><i>${ds[k].count} ภาพ</i></a>`).join('')}</div>`;
 };
 const NEW_DAYS = 7;
 const isNew = a => { const d = a.dateEnd || a.date; if (!d) return false; const x = (Date.now() - new Date(d + 'T23:59:59+07:00')) / 864e5; return x >= -1 && x <= NEW_DAYS; };
@@ -317,8 +317,8 @@ const polDate = a => {
   const mon = r && e.m !== s.m ? MS[s.m] + ' – ' + MS[e.m] : MF[s.m], wd = r ? `วัน${WD[dow(a.date)]} – วัน${WD[dow(a.dateEnd)]}` : `วัน${WD[dow(a.date)]}`;
   return `<div class="pol-date"><b class="pd-n">${r ? s.d + '–' + e.d : s.d}</b><span class="pd-t"><strong>${mon} ${(e || s).y}</strong><small>${wd}</small></span></div>`;
 };
-const polCard = a => { const has = (a.photographers || []).length;
-  return `<article class="pol-w" style="--r:${rnd(-7, 7)}deg;--t:${rnd(-10, 10)}deg;margin-top:${rnd(0, 26)}px"><div class="pol"><div class="pol-ph"><a class="pol-img" href="#act-${a.id}" tabindex="-1" aria-hidden="true">${cover(a.coverId)}</a><span class="pc-cnt">${a.count || 0} ภาพ${rng(a) ? ' · ' + dayNo(a, a.dateEnd) + ' วัน' : ''}</span>${isNew(a) ? '<span class="c-chip">ใหม่</span>' : ''}</div>${polDate(a)}<a class="pol-t" href="#act-${a.id}">${esc(a.name)}</a><div class="pol-by">${has ? '<small>ถ่ายภาพโดย</small>' + pcPgs(a) : '<small>ยังไม่ระบุช่างภาพ</small>'}</div></div>${pcDays(a)}</article>`; };
+const polCard = a => { const has = (a.photographers || []).length, dz = pcDays(a);
+  return `<article class="pol-w${dz ? ' multi' : ''}" style="--r:${rnd(-7, 7)}deg;--t:${rnd(-10, 10)}deg;margin-top:${rnd(0, 26)}px"><div class="pol"><div class="pol-ph"><a class="pol-img" href="#act-${a.id}" tabindex="-1" aria-hidden="true">${cover(a.coverId)}</a><span class="pc-cnt">${a.count || 0} ภาพ${rng(a) ? ' · ' + dayNo(a, a.dateEnd) + ' วัน' : ''}</span>${isNew(a) ? '<span class="c-chip">ใหม่</span>' : ''}</div>${polDate(a)}<a class="pol-t" href="#act-${a.id}">${esc(a.name)}</a><div class="pol-by">${has ? '<small>ถ่ายภาพโดย</small>' + pcPgs(a) : '<small>ยังไม่ระบุช่างภาพ</small>'}</div></div>${dz}</article>`; };
 const polList = L => `<div class="pol-list">${L.map(polCard).join('')}</div>`;
 function monthGroups(L) {
   const g = new Map(); L.forEach(a => { const k = a.date ? a.date.slice(0, 7) : 'x'; if (!g.has(k)) g.set(k, []); g.get(k).push(a); });
