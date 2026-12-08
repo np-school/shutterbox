@@ -21,7 +21,8 @@ const UPLOAD_URL = `https://asia-southeast1-${firebaseConfig.projectId}.cloudfun
 const app = initializeApp(firebaseConfig), auth = getAuth(app), db = getFirestore(app), fns = getFunctions(app, 'asia-southeast1');
 const $ = s => document.querySelector(s), main = $('#main'), go = h => { location.hash = h; };
 // เรียก Cloud Function · เมื่อเรียกฟังก์ชันที่แก้ข้อมูลสำเร็จ ล้างแคชรายการอัลบั้ม (ดู loadActs) เพื่อไม่ให้เห็นข้อมูลเก่า
-const call = n => { const f = httpsCallable(fns, n); return async (...a) => { const r = await f(...a); if (!/^(videoUrl|listPhotographers)$/.test(n)) actsDrop(); return r; }; };
+const call = n => { const f = httpsCallable(fns, n, /^(syncDrive|deletePhotos|movePhotos|deleteActivity|updateActivity)$/.test(n) ? { timeout: 540000 } : undefined);   // ค่าเริ่มต้น 70 วินาทีสั้นเกินสำหรับงานหนัก (ขึ้น deadline-exceeded ทั้งที่ฟังก์ชันยังทำงานอยู่)
+   return async (...a) => { const r = await f(...a); if (!/^(videoUrl|listPhotographers)$/.test(n)) actsDrop(); return r; }; };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const kb = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : (b / 1048576).toFixed(1) + ' MB';
 const hue = a => [...a.id].reduce((s, c) => s + c.charCodeAt(0), 0) % 360;
@@ -1474,7 +1475,7 @@ document.addEventListener('click', async e => {
   else if (k === 'more') { S.files = []; S.step = 2; manage(); }
   else if (k === 'sync') {
     b.disabled = true; b.textContent = 'กำลังดึง...'; $('#t-sync')?.setAttribute('data-busy', '1'); toast('กำลังดึงรูปจาก Google Drive...');
-    try { const r = (await call('syncDrive')()).data; S.ph = new Map(); await loadActs(true); toast(`เสร็จแล้ว: ${r.activities} กิจกรรม ${r.photos} ภาพ` + (r.removed ? ` (ลบรายการเก่า ${r.removed})` : '')); if (location.hash === '#manage') manage(); }
+    try { const r = (await call('syncDrive')()).data; S.ph = new Map(); await loadActs(true); toast(r.partial ? `ซิงก์แล้ว ${r.activities} กิจกรรม · ยังไม่ครบ กดซิงก์อีกครั้งเพื่อทำต่อ (ข้ามส่วนที่เสร็จแล้วให้)` : `เสร็จแล้ว: ${r.activities} กิจกรรม ${r.photos} ภาพ` + (r.removed ? ` (ลบรายการเก่า ${r.removed})` : '')); if (location.hash === '#manage') manage(); }
     catch (er) { toast(er.message); } b.disabled = false; b.textContent = 'ดึงรูปใหม่'; $('#t-sync')?.removeAttribute('data-busy');
   }
   else if (k === 'idx') {

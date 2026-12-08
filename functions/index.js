@@ -121,12 +121,18 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
   };
   const FOLDER = "mimeType='application/vnd.google-apps.folder' and trashed=false";
   // v40: ROOT_FOLDER_ID ใส่ได้หลายโฟลเดอร์คั่นด้วยจุลภาค (เช่น Shared drive เดิม + โฟลเดอร์ใหม่) ถ้าโฟลเดอร์ใดเข้าไม่ได้ ซิงก์จะหยุดด้วย error โดยไม่ลบอะไร
-  const years = (await Promise.all(roots().map(r => list(`'${r}' in parents and ${FOLDER}`, 'id,name')))).flat();
-  const seenA = new Set(), seenP = new Set(), cand = [], force = !!req.data?.force; let nAct = 0, total = 0, skipped = 0;
+  const allYears = (await Promise.all(roots().map(r => list(`'${r}' in parents and ${FOLDER}`, 'id,name')))).flat();
+  // v42: โหลดเฉพาะปีตั้งแต่ MIN_YEAR (พ.ศ. · ค่าเริ่มต้น 2565 = ปี 65) — โฟลเดอร์ปีที่เก่ากว่าจะไม่ถูกซิงก์ และอัลบั้มเก่าที่เคยซิงก์ไว้จะถูกลบออกจาก Firestore (ไฟล์ใน Drive ไม่ถูกแตะ)
+  // ตั้งได้ที่ functions/.env: MIN_YEAR=2565 หรือส่ง minYear มากับการเรียก · อยากได้ปีเก่ากลับมา ลดเลขแล้วซิงก์ใหม่ · โฟลเดอร์ที่ไม่มีเลข 4 หลักในชื่อจะไม่ถูกกรอง
+  const MIN_YEAR = Number(req.data?.minYear) || Number(process.env.MIN_YEAR) || 2565;
+  const yearOf = n => { const m = String(n).match(/\d{4}/); if (!m) return null; const v = +m[0]; return v < 2400 ? v + 543 : v; };   // ค.ศ. -> พ.ศ.
+  const years = allYears.filter(y => { const v = yearOf(y.name); return v === null || v >= MIN_YEAR; });
+  const seenA = new Set(), seenP = new Set(), cand = [], force = !!req.data?.force; let nAct = 0, total = 0, skipped = 0, partial = false; const t0 = Date.now(), BUDGET = 470000;   // v43: หยุดรับอัลบัมใหม่เมื่อใกล้ครบ 540 วินาที (ทำต่อได้โดยกดซิงก์อีกครั้ง)
 
   {   // v39: acts = กิจกรรมทั้งหมดที่พบ (รวมที่อยู่ใต้โฟลเดอร์เดือน) พร้อมปีของแต่ละกิจกรรม
     const acts = await collectActivities(years, id => list(`'${id}' in parents and ${FOLDER}`, 'id,name'));
     for (let i = 0; i < acts.length; i += 5) {
+      if (Date.now() - t0 > BUDGET) { partial = true; break; }
       await Promise.all(acts.slice(i, i + 5).map(async f => {
         // v36: ดึงวิดีโอด้วย (เดิมดึงเฉพาะ image/ ทำให้เอกสารวิดีโอไม่อยู่ใน seen แล้วถูกลบตอนล้างรายการเก่า)
         // รวมภาพ/วิดีโอในโฟลเดอร์ย่อยทุกชั้นของกิจกรรมด้วย (เช่น กล้องช่างภาพ / กล้องโรงเรียน)
@@ -171,16 +177,17 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
 
   // ลบรายการที่ไม่มีใน Drive แล้ว (ข้ามถ้าไม่พบกิจกรรมเลย กันลบทั้งหมดเมื่อเกิดปัญหาสิทธิ์)
   let removed = 0;
-  if (nAct > 0) {
+  if (nAct > 0 && !partial) {   // ซิงก์ไม่ครบ = ยังไม่รู้ว่าอะไรหายจริง จึงไม่ลบ
     // v41: อ่านเฉพาะรายการที่เกี่ยวข้อง (เดิมสแกนทุกภาพทุกครั้ง) · ภาพที่หายจาก Drive = ผู้ต้องสงสัยจากอัลบั้มที่เปลี่ยน + ภาพในอัลบั้มที่ถูกลบทั้งอัลบั้ม
     const deadA = (await db.collection('activities').select().get()).docs.filter(x => !seenA.has(x.id));
     const deadP = new Set(cand.filter(id => !seenP.has(id)));
     for (const a of deadA) (await db.collection('photos').where('activityId', '==', a.id).select().get()).docs.forEach(x => seenP.has(x.id) || deadP.add(x.id));
-    const refs = [...[...deadP].map(id => db.doc(`photos/${id}`)), ...deadA.map(x => x.ref)];
+    const fxRefs = []; for (const a of deadA) (await db.collection('faceidx').where('act', '==', a.id).select().get()).docs.forEach(x => fxRefs.push(x.ref));   // ดัชนีใบหน้าของอัลบั้มที่ถูกลบ
+    const refs = [...[...deadP].map(id => db.doc(`photos/${id}`)), ...fxRefs, ...deadA.map(x => x.ref)];
     for (let i = 0; i < refs.length; i += 400) { const batch = db.batch(); refs.slice(i, i + 400).forEach(r => batch.delete(r)); await batch.commit(); }
-    removed = refs.length;
+    removed = deadP.size + deadA.length;
   }
-  return { years: years.length, activities: nAct, photos: total, removed, skipped };
+  return { years: years.length, activities: nAct, photos: total, removed, skipped, partial, minYear: MIN_YEAR, skippedYears: allYears.length - years.length };
 }));
 
 // ตรวจสิทธิ์เข้าถึงอัลบั้ม: คืน true ถ้าผู้ใช้ (อาจเป็น null ถ้าไม่ login) มีสิทธิ์ดูอัลบั้มนั้น
