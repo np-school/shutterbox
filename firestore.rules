@@ -27,7 +27,7 @@ service cloud.firestore {
     function canReadActivity(act) {
       let a = act.data.access;
       // public: ทุกคนดูได้ ไม่ต้อง login
-      return (a == 'public')
+      return admin() || (a == 'public')
         // members: ต้อง login และเป็นคนในโดเมน (หรือไม่มีฟิลด์ access = default)
         || (!('access' in act.data) || a == 'members') && member()
         // staff: เฉพาะเจ้าหน้าที่และแอดมิน

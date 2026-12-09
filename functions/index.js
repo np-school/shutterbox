@@ -121,16 +121,19 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
   };
   const FOLDER = "mimeType='application/vnd.google-apps.folder' and trashed=false";
   // v40: ROOT_FOLDER_ID ใส่ได้หลายโฟลเดอร์คั่นด้วยจุลภาค (เช่น Shared drive เดิม + โฟลเดอร์ใหม่) ถ้าโฟลเดอร์ใดเข้าไม่ได้ ซิงก์จะหยุดด้วย error โดยไม่ลบอะไร
-  const allYears = (await Promise.all(roots().map(r => list(`'${r}' in parents and ${FOLDER}`, 'id,name')))).flat();
-  // v42: โหลดเฉพาะปีตั้งแต่ MIN_YEAR (พ.ศ. · ค่าเริ่มต้น 2565 = ปี 65) — โฟลเดอร์ปีที่เก่ากว่าจะไม่ถูกซิงก์ และอัลบั้มเก่าที่เคยซิงก์ไว้จะถูกลบออกจาก Firestore (ไฟล์ใน Drive ไม่ถูกแตะ)
-  // ตั้งได้ที่ functions/.env: MIN_YEAR=2565 หรือส่ง minYear มากับการเรียก · อยากได้ปีเก่ากลับมา ลดเลขแล้วซิงก์ใหม่ · โฟลเดอร์ที่ไม่มีเลข 4 หลักในชื่อจะไม่ถูกกรอง
-  const MIN_YEAR = Number(req.data?.minYear) || Number(process.env.MIN_YEAR) || 2565;
+  const allYears = (await Promise.all([...new Set([...roots(), uploadRoot()])].map(r => list(`'${r}' in parents and ${FOLDER}`, 'id,name')))).flat();
+  // v42: โหลดเฉพาะปีตั้งแต่ MIN_YEAR (พ.ศ. · ค่าเริ่มต้น 2567 = ปี 67) — โฟลเดอร์ปีที่เก่ากว่าจะไม่ถูกซิงก์ และอัลบั้มเก่าที่เคยซิงก์ไว้จะถูกลบออกจาก Firestore (ไฟล์ใน Drive ไม่ถูกแตะ)
+  // ตั้งได้ที่ functions/.env: MIN_YEAR=2567 หรือส่ง minYear มากับการเรียก · อยากได้ปีเก่ากลับมา ลดเลขแล้วซิงก์ใหม่ · โฟลเดอร์ที่ไม่มีเลข 4 หลักในชื่อจะไม่ถูกกรอง
+  const MIN_YEAR = Number(req.data?.minYear) || Number(process.env.MIN_YEAR) || 2567;
   const yearOf = n => { const m = String(n).match(/\d{4}/); if (!m) return null; const v = +m[0]; return v < 2400 ? v + 543 : v; };   // ค.ศ. -> พ.ศ.
   const years = allYears.filter(y => { const v = yearOf(y.name); return v === null || v >= MIN_YEAR; });
   const seenA = new Set(), seenP = new Set(), cand = [], force = !!req.data?.force; let nAct = 0, total = 0, skipped = 0, partial = false; const t0 = Date.now(), BUDGET = 470000;   // v43: หยุดรับอัลบัมใหม่เมื่อใกล้ครบ 540 วินาที (ทำต่อได้โดยกดซิงก์อีกครั้ง)
 
   {   // v39: acts = กิจกรรมทั้งหมดที่พบ (รวมที่อยู่ใต้โฟลเดอร์เดือน) พร้อมปีของแต่ละกิจกรรม
-    const acts = await collectActivities(years, id => list(`'${id}' in parents and ${FOLDER}`, 'id,name'));
+    let acts = await collectActivities(years, id => list(`'${id}' in parents and ${FOLDER}`, 'id,name'));
+    const extra = new Map((await db.collection('activities').select('uploadFolderId').get()).docs.filter(x => x.data().uploadFolderId).map(x => [x.id, x.data().uploadFolderId]));
+    const found = new Set(acts.map(a => a.id)), mirrors = new Set([...extra].filter(([id]) => found.has(id)).map(([, m]) => m));
+    acts = acts.filter(a => !mirrors.has(a.id));   // โฟลเดอร์คู่นับรวมกับอัลบั้มเดิม ไม่สร้างอัลบั้มซ้ำ
     for (let i = 0; i < acts.length; i += 5) {
       if (Date.now() - t0 > BUDGET) { partial = true; break; }
       await Promise.all(acts.slice(i, i + 5).map(async f => {
@@ -142,7 +145,7 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
           if (depth < 4) for (const sub of items.filter(x => x.mimeType === FOLDER_MIME)) out = out.concat(await deep(sub.id, depth + 1));
           return out;
         };
-        const files = await deep(f.id);
+        const files = (await deep(f.id)).concat(extra.has(f.id) ? await deep(extra.get(f.id)) : []);
         if (!files.length && MONTH_FOLDER.test(f.name)) return;   // v39: โฟลเดอร์เดือนที่ว่าง (ยังไม่มีกิจกรรม) ไม่สร้างเป็นอัลบั้มเปล่า
         const isVid = p => String(p.mimeType || '').startsWith('video/'), imgs = files.filter(p => !isVid(p));
         const { title, date, dateEnd } = parseName(f.name);
@@ -304,6 +307,36 @@ exports.video = onRequest({ region: REGION, memory: '512MiB', timeoutSeconds: 30
 const THAB = ['', 'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
 const esc = x => String(x).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
+// ไฟล์ที่อัปโหลดใหม่ต้องอยู่ใน Shared drive นี้ (service account ไม่มีพื้นที่ของตัวเอง): ปี / เดือน / "วันเดือนปี ชื่อกิจกรรม"
+const uploadRoot = () => process.env.UPLOAD_ROOT_ID || '0ADYf4SFE2AZ8Uk9PVA';
+const MONTHS_FULL = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+const newFolder = async (parent, name) => (await drive().files.create({ requestBody: { name, mimeType: FOLDER_MIME, parents: [parent] }, fields: 'id', supportsAllDrives: true })).data.id;
+async function childFolder(parent, names) {
+  const r = await drive().files.list({ q: `'${parent}' in parents and (${names.map(n => `name='${esc(n)}'`).join(' or ')}) and mimeType='${FOLDER_MIME}' and trashed=false`,
+    fields: 'files(id)', supportsAllDrives: true, includeItemsFromAllDrives: true, corpora: 'allDrives' });
+  return r.data.files[0]?.id || newFolder(parent, names[0]);
+}
+async function makeActivityFolder(year, iso, folderName) {
+  const m = iso ? Number(iso.slice(5, 7)) : new Date(Date.now() + 7 * 3600e3).getUTCMonth() + 1;   // ไม่ระบุวันที่ = เดือนปัจจุบัน (เวลาไทย)
+  const yid = await childFolder(uploadRoot(), [String(year), 'ปี ' + year]);
+  const mid = await childFolder(yid, [`${String(m).padStart(2, '0')} ${MONTHS_FULL[m - 1]}`, MONTHS_FULL[m - 1]]);
+  return newFolder(mid, folderName);
+}
+const inUploadDrive = async id => (await drive().files.get({ fileId: id, fields: 'driveId', supportsAllDrives: true })).data.driveId === uploadRoot();
+// โฟลเดอร์ที่ใช้รับไฟล์ของอัลบั้ม: อัลบั้มเก่าที่อยู่นอก Shared drive จะได้โฟลเดอร์คู่ใน Shared drive (เก็บที่ uploadFolderId)
+async function uploadFolder(id) {
+  const ref = db.doc(`activities/${id}`), a = (await ref.get()).data() || {};
+  if (a.uploadFolderId) return a.uploadFolderId;
+  if (await inUploadDrive(id)) return id;
+  const made = await makeActivityFolder(a.year, a.date, a.folderName || a.name);
+  const kept = await db.runTransaction(async t => {
+    const cur = (await t.get(ref)).data().uploadFolderId;
+    if (!cur) t.update(ref, { uploadFolderId: made });
+    return cur || made;
+  });
+  if (kept !== made) await drive().files.update({ fileId: made, requestBody: { trashed: true }, supportsAllDrives: true });
+  return kept;
+}
 // วันที่ในชื่อโฟลเดอร์: "6 ธ.ค. 2569" · "2-4 ธ.ค. 2569" · "30 พ.ย.-2 ธ.ค. 2569" · "30 ธ.ค. 2569-2 ม.ค. 2570"
 function folderDate(a, b) {
   const [y1, m1, d1] = a.split('-').map(Number);
@@ -354,15 +387,7 @@ exports.createActivity = onCall({ region: REGION }, wrap(async (req) => {
     }
     folderName = folderDate(iso, isoEnd) + ' ' + t;
   }
-  const d = drive(), root = roots()[0];   // อัลบั้มที่สร้างจากเว็บอยู่ใต้โฟลเดอร์แรกในรายการเสมอ
-  const found = await d.files.list({
-    q: `'${root}' in parents and (name='${esc(y)}' or name='${esc('ปี ' + y)}') and mimeType='${FOLDER_MIME}' and trashed=false`,
-    fields: 'files(id)', supportsAllDrives: true, includeItemsFromAllDrives: true, corpora: 'allDrives' });
-  let yearId = found.data.files[0]?.id;
-  if (!yearId) yearId = (await d.files.create({ requestBody: { name: y, mimeType: FOLDER_MIME, parents: [root] },
-    fields: 'id', supportsAllDrives: true })).data.id;
-  const f = (await d.files.create({ requestBody: { name: folderName, mimeType: FOLDER_MIME, parents: [yearId] },
-    fields: 'id', supportsAllDrives: true })).data;
+  const f = { id: await makeActivityFolder(y, iso, folderName) };
   await db.doc(`activities/${f.id}`).set({ name: t, folderName, date: iso, dateEnd: isoEnd, year: y, count: 0, coverId: null });
   return { id: f.id, name: t, year: y };
 }));
@@ -519,7 +544,7 @@ exports.movePhotos = onCall({ region: REGION, timeoutSeconds: 300, memory: '512M
     for (let i = 0; i < list.length; i += 5) await Promise.all(list.slice(i, i + 5).map(async pid => {
       try {
         const cur = (await d.files.get({ fileId: pid, fields: 'parents', supportsAllDrives: true })).data.parents || [from];   // ภาพอาจอยู่ในโฟลเดอร์ย่อย
-        await d.files.update({ fileId: pid, addParents: dest, removeParents: cur.join(','), fields: 'id', supportsAllDrives: true }); moved.push(pid);
+        await d.files.update({ fileId: pid, addParents: (await inUploadDrive(pid)) ? await uploadFolder(dest) : dest, removeParents: cur.join(','), fields: 'id', supportsAllDrives: true }); moved.push(pid);
       }
       catch (e) { failed.push(errMsg(e)); }
     }));
@@ -580,6 +605,8 @@ exports.deleteActivity = onCall({ region: REGION, timeoutSeconds: 300 }, wrap(as
     if (e.code !== 404 && e.status !== 404)   // 404 = โฟลเดอร์ไม่อยู่ใน Drive แล้ว ลบฝั่งเว็บต่อได้
       throw new HttpsError('failed-precondition', 'ย้ายโฟลเดอร์ใน Drive ไปถังขยะไม่ได้ (service account ต้องเป็น Content manager): ' + (e.errors?.[0]?.message || e.message));
   }
+  const extraId = (await ref.get()).data().uploadFolderId;
+  if (extraId) await drive().files.update({ fileId: extraId, requestBody: { trashed: true }, fields: 'id', supportsAllDrives: true });
   const ps = (await db.collection('photos').where('activityId', '==', id).select().get()).docs;
   for (let i = 0; i < ps.length; i += 400) { const batch = db.batch(); ps.slice(i, i + 400).forEach(x => batch.delete(x.ref)); await batch.commit(); }
   const fx = (await db.collection('faceidx').where('act', '==', id).select().get()).docs;   // ดัชนีใบหน้าของอัลบั้มนี้
@@ -603,7 +630,7 @@ exports.upload = onRequest({ region: REGION, cors: true, memory: '1GiB', timeout
     if (!isImage && !isVideo) return res.status(400).send('images and videos only');
     if (!req.rawBody || !req.rawBody.length) return res.status(400).send('empty file');
     const r = await drive().files.create({
-      requestBody: { name, parents: [activityId] },
+      requestBody: { name, parents: [await uploadFolder(activityId)] },
       media: { mimeType: type, body: Readable.from(req.rawBody) },
       fields: 'id,name,createdTime', supportsAllDrives: true });
     const p = r.data, ad = act.data();
@@ -646,7 +673,7 @@ exports.uploadVideoUrl = onCall({ region: REGION }, wrap(async (req) => {
     method: 'POST', redirect: 'manual',
     headers: { Authorization: 'Bearer ' + await driveToken(), 'Content-Type': 'application/json; charset=UTF-8', Origin: origin,
       'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(bytes) },
-    body: JSON.stringify({ name: fname, parents: [id] }) });
+    body: JSON.stringify({ name: fname, parents: [await uploadFolder(id)] }) });
   const url = r.headers.get('location');
   if (!r.ok || !url) throw new HttpsError('failed-precondition', 'Drive: ' + ((await r.text()).slice(0, 200) || r.status));
   return { url };
@@ -663,7 +690,7 @@ exports.registerVideo = onCall({ region: REGION }, wrap(async (req) => {
   let p;
   try { p = (await drive().files.get({ fileId: fid, fields: 'id,name,mimeType,parents,createdTime', supportsAllDrives: true })).data; }
   catch (e) { if (e.code === 404 || e.status === 404) throw new HttpsError('not-found', 'ไม่พบไฟล์ใน Drive (การอัปโหลดอาจยังไม่เสร็จ)'); throw e; }
-  if (!(p.parents || []).includes(aid) || !String(p.mimeType || '').startsWith('video/')) throw new HttpsError('failed-precondition', 'ไฟล์นี้ไม่ใช่วิดีโอในกิจกรรมที่เลือก');
+  if (!(p.parents || []).includes(await uploadFolder(aid)) || !String(p.mimeType || '').startsWith('video/')) throw new HttpsError('failed-precondition', 'ไฟล์นี้ไม่ใช่วิดีโอในกิจกรรมที่เลือก');
   const actRef = db.doc(`activities/${aid}`), phRef = db.doc(`photos/${fid}`), tok = req.auth.token;
   await db.runTransaction(async t => {
     const [ph, act] = await Promise.all([t.get(phRef), t.get(actRef)]);
@@ -681,3 +708,36 @@ exports.registerVideo = onCall({ region: REGION }, wrap(async (req) => {
   });
   return { id: p.id, name: p.name };
 }));
+
+// รายการอัลบั้มสำหรับผู้ที่ล็อกอิน: Firestore rules ไม่ได้กรองผลให้ จึงกรองสิทธิ์ที่ฝั่งเซิร์ฟเวอร์
+exports.listActivities = onCall({ region: REGION }, async (req) => {
+  const t = req.auth?.token;
+  if (!t?.email || !t.email_verified) throw new HttpsError('unauthenticated', 'ต้องเข้าสู่ระบบ');
+  const staff = await isAdmin(t.email), member = okDomain(t.email);
+  const snap = await db.collection('activities').get();
+  const items = snap.docs.map(d => ({ ...d.data(), id: d.id })).filter(a =>
+    staff || a.access === 'public' || (member && ((a.access || 'members') === 'members'
+      || (a.access === 'private' && (a.allowedEmails || []).includes(t.email.toLowerCase())))));
+  return { items };
+});
+
+// หน้าแชร์ /s/ID: ให้ LINE/Facebook อ่านชื่อและปกอัลบั้ม แล้วพาผู้ใช้ไปหน้าอัลบั้ม
+// ปกแสดงเฉพาะอัลบั้มสาธารณะ · อัลบั้ม "เฉพาะรายชื่อ" ไม่เปิดเผยชื่อ
+exports.share = onRequest({ region: REGION }, async (req, res) => {
+  try {
+    const key = decodeURIComponent(req.path.split('/').filter(Boolean).pop() || '');
+    if (!/^[\w-]+(~[\w-]+)?$/.test(key)) return res.redirect('/');
+    const a = (await db.doc(`activities/${key.split('~')[0]}`).get()).data();
+    if (!a) return res.redirect('/');
+    const h = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const origin = 'https://' + (req.get('x-forwarded-host') || req.get('host'));
+    const title = a.access === 'private' ? 'อัลบั้มส่วนตัว · ShutterBox' : a.name;
+    const desc = [a.access === 'private' ? '' : a.folderName, a.access === 'public' ? '' : 'ต้องเข้าสู่ระบบเพื่อดูภาพ'].filter(Boolean).join(' · ') || 'ShutterBox';
+    const img = origin + (a.access === 'public' && a.coverId ? `/api/image?id=${encodeURIComponent(a.coverId)}&size=mid` : '/icons/icon-192.png');
+    res.set('Cache-Control', 'no-cache');
+    res.send(`<!doctype html><html lang="th"><head><meta charset="utf-8"><title>${h(title)}</title>
+<meta property="og:type" content="website"><meta property="og:title" content="${h(title)}"><meta property="og:description" content="${h(desc)}">
+<meta property="og:image" content="${h(img)}"><meta name="twitter:card" content="summary_large_image"></head>
+<body><a href="/#act-${key}">เปิดอัลบั้ม</a><script>location.replace('/#act-${key}')</script></body></html>`);
+  } catch (e) { console.error(e); res.redirect('/'); }
+});

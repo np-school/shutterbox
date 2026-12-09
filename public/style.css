@@ -155,9 +155,8 @@ header::before{content:"";position:absolute;inset:0;z-index:-1;background:color-
 @media(min-width:700px){.feat .ph{aspect-ratio:16/9}.mas{columns:3}}
 @media(min-width:1100px){.mas{columns:4}}
 
-.grid:not(.acts){counter-reset:f}
-.grid:not(.acts)>.card{counter-increment:f;border-radius:3px}
-.grid:not(.acts)>.card::after{content:counter(f,decimal-leading-zero);position:absolute;left:6px;bottom:4px;font-size:10px;color:#fff;text-shadow:0 1px 3px #000a;pointer-events:none}
+.grid:not(.acts)>.card{border-radius:3px}
+.grid:not(.acts)>.card::after{content:attr(data-n);position:absolute;left:6px;bottom:4px;font-size:10px;color:#fff;text-shadow:0 1px 3px #000a;pointer-events:none}
 @media(max-width:700px){.grid.acts{grid-template-columns:1fr 1fr;gap:8px}.act .ph{aspect-ratio:4/5}}
 
 .bar .row{margin-left:auto}
