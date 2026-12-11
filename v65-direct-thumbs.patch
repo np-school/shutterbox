@@ -1,0 +1,88 @@
+--- a/functions/index.js
++++ b/functions/index.js
+@@ -297,6 +297,19 @@
+     // คำขอต้นฉบับ (size=full) ได้ผลต่างกันตามคนขอ จึงห้าม CDN เก็บ
+     const cc = coverShare ? 'public, max-age=3600' : isPublic && !original ? 'public, max-age=2592000, immutable' : 'private, max-age=2592000';   // ภาพปกที่แชร์แคชสั้น 1 ชม. เผื่อแอดมินปิดสวิตช์ · v61: ตั้งเฉพาะตอนสำเร็จ ไม่ให้ error ถูกแคชนาน
+     const fail = (code, msg) => res.set('Cache-Control', 'no-store').status(code).send(msg);
++    // v65: ลิงก์ตรงจาก Drive สำหรับ thumb/mid → ไบต์ภาพไม่ผ่าน Function/Hosting (ลดค่า egress) · เปิดด้วย DIRECT_THUMBS ใน functions/.env: ว่าง=ปิด · admin=เฉพาะแอดมิน (ไว้ทดสอบ) · all=ทุกคน
++    // ลิงก์ที่ได้เป็นของชั่วคราว ใครถือลิงก์ก็เปิดดูได้จนหมดอายุ จึงไม่ใช้กับ coverShare/large/full (ยังเช็กสิทธิ์ผ่าน Function ตามเดิม)
++    if (req.query.fmt === 'url' && !coverShare && (size === 'thumb' || size === 'mid')) {
++      const mode = String(process.env.DIRECT_THUMBS || '').trim().toLowerCase();
++      if (mode === 'all' || (mode === 'admin' && userEmail && await memo('adm:' + userEmail, 300000, () => isAdmin(userEmail)))) {
++        const h = _tl.get(id), link = await thumbLink(id, !!h && Date.now() - (h.e - 3600000) > 600000);   // ลิงก์ที่จำไว้เกิน 10 นาทีให้ขอใหม่ (ฝั่งเบราว์เซอร์ใช้ต่ออีก ≤20 นาที)
++        if (link && /=s\d+$/.test(link)) {
++          console.log(JSON.stringify({ k: 'img', size, direct: 1, pub: isPublic }));
++          res.set('Cache-Control', 'private, no-store');
++          return res.json({ url: link.replace(/=s\d+$/, `=s${PX[size]}-rw`), ttl: 1200 });
++        }
++      }   // เงื่อนไขไม่ครบ/ไม่มีลิงก์ → ตกลงไปส่งไบต์ผ่าน Function แบบเดิม
++    }
+     if (size !== 'full') {
+       const link = await thumbLink(id);
+       const webp = req.query.w === '1' && !coverShare && size !== 'large';   // ลิงก์แชร์ (LINE/Facebook) ใช้ชนิดเดิม
+--- a/public/app.js
++++ b/public/app.js
+@@ -203,22 +203,32 @@
+ addEventListener('hashchange', route);
+ 
+ // ---------- โหลดภาพผ่าน Function พร้อม ID token ----------
++// v65: ภาพย่อแบบลิงก์ตรงจาก Drive (ถ้าเซิร์ฟเวอร์เปิด DIRECT_THUMBS) หมดอายุเร็ว → จำเวลาหมดอายุไว้ใน EXP · โหลดลิงก์ไม่ได้ 3 ครั้งติด = เลิกใช้ในรอบนี้ แล้วกลับไปโหลดผ่าน Function เหมือนเดิม
++const EXP = new Map(); let directFails = 0;
++const fresh = k => { const e = EXP.get(k); if (e && e < Date.now()) { cache.delete(k); EXP.delete(k); BIG.delete(k); } return cache.get(k); };
++const probe = u => new Promise((ok, no) => { const i = new Image(); i.referrerPolicy = 'no-referrer'; i.onload = ok; i.onerror = () => no(new Error('direct')); i.src = u; });
+ const touch = k => { if (BIG.has(k)) { BIG.delete(k); BIG.add(k); } };
+ function keep(k, url) {   // เก็บ blob URL; ภาพ mid/full เก็บแค่ 14 ภาพล่าสุด (คืนหน่วยความจำ ไม่ให้เครื่องอืดเมื่อดูภาพเต็มเยอะๆ)
+   cache.set(k, url);
+   if (k.endsWith('thumb')) return;
+   BIG.delete(k); BIG.add(k);
+-  while (BIG.size > 14) { const o = BIG.values().next().value; BIG.delete(o); URL.revokeObjectURL(cache.get(o)); cache.delete(o); }
++  while (BIG.size > 14) { const o = BIG.values().next().value; BIG.delete(o); URL.revokeObjectURL(cache.get(o)); cache.delete(o); EXP.delete(o); }
+ }
+-async function img(id, size) {
+-  const k = id + size; if (cache.has(k)) { touch(k); return cache.get(k); }
++async function img(id, size, asBlob) {   // asBlob = ต้องการไบต์จริงของภาพ (เช่นวาดลง canvas) ห้ามใช้ลิงก์ตรง เพราะติด CORS
++  const k = id + size + (asBlob ? '#b' : ''), hit = fresh(k); if (hit) { touch(k); return hit; }
+   if (inflight.has(k)) return inflight.get(k);   // ขอซ้ำพร้อมกัน (เช่นปกเดียวกันขึ้นหลายที่) ใช้คำขอเดียว
+   const p = (async () => {
+     // อัลบัม public: ไม่ต้องส่ง Authorization · อัลบัม members/staff/private: แนบ token เสมอ
+     const headers = {};
+     if (auth.currentUser) headers.Authorization = 'Bearer ' + await auth.currentUser.getIdToken();
+-    const r = await fetch(`/api/image?id=${id}&size=${size}&w=1`, { headers });
++    const tryDirect = !asBlob && (size === 'thumb' || size === 'mid') && directFails < 3;
++    const r = await fetch(`/api/image?id=${id}&size=${size}&w=1${tryDirect ? '&fmt=url' : ''}`, { headers });
+     if (!r.ok) throw new Error(r.status);
++    if ((r.headers.get('content-type') || '').includes('application/json')) {   // เซิร์ฟเวอร์ให้ลิงก์ตรงมา
++      const j = await r.json();
++      try { await probe(j.url); directFails = 0; keep(k, j.url); EXP.set(k, Date.now() + (j.ttl || 1200) * 1000); return j.url; }
++      catch { directFails++; const r2 = await fetch(`/api/image?id=${id}&size=${size}&w=1`, { headers }); if (!r2.ok) throw new Error(r2.status); const u2 = URL.createObjectURL(await r2.blob()); keep(k, u2); return u2; }
++    }
+     const url = URL.createObjectURL(await r.blob()); keep(k, url); return url;
+   })().finally(() => inflight.delete(k));
+   inflight.set(k, p); return p;
+@@ -244,7 +254,7 @@
+     t.classList.add('in');
+   } catch {}
+ }
+-const lazy = id => { const u = cache.get(id + 'thumb'); return `<img class="ph${u ? ' in' : ''}" data-id="${id}" alt="" decoding="async"${u ? ` src="${u}"` : ''}>`; };   // v25: ภาพที่เคยโหลดแล้วใส่ src ทันที ไม่กะพริบตอนสลับแท็บ
++const lazy = id => { const u = fresh(id + 'thumb'); return `<img class="ph${u ? ' in' : ''}" data-id="${id}" alt="" decoding="async"${u ? ` src="${u}"` : ''}>`; };   // v25: ภาพที่เคยโหลดแล้วใส่ src ทันที ไม่กะพริบตอนสลับแท็บ
+ const watch = () => main.querySelectorAll('img[data-id]:not([src])').forEach(i => io.observe(i));
+ 
+ // ---------- โหลด URL วิดีโอ (v36: สตรีมผ่านลิงก์ชั่วคราวที่เซ็นลายเซ็น ไม่โหลดทั้งไฟล์เป็น blob) ----------
+@@ -852,7 +862,7 @@
+ }
+ // dup:end
+ async function dHash(id) {
+-  const im = new Image(); im.src = await img(id, 'thumb'); await im.decode();
++  const im = new Image(); im.src = await img(id, 'thumb', true); await im.decode();   // v65: ต้องใช้ไบต์จริงวาดลง canvas จึงไม่ใช้ลิงก์ตรง
+   const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; return [c, x]; };
+   const [c1, x1] = mk(72, 64), [, x2] = mk(9, 8); x1.drawImage(im, 0, 0, 72, 64); x2.drawImage(c1, 0, 0, 9, 8);   // ย่อสองขั้นกันภาพแตกเป็นเม็ด
+   const d = x2.getImageData(0, 0, 9, 8).data, g = i => d[i] * .299 + d[i + 1] * .587 + d[i + 2] * .114; let h = '';
+@@ -1047,7 +1057,7 @@
+     try { const t = new Image(); t.src = u; await t.decode(); } catch {}
+     return k === S.lk ? u : null;
+   };
+-  const th = cache.get(p.id + 'thumb');
++  const th = fresh(p.id + 'thumb');
+   if (th) put(th); else im.style.opacity = 0;   // มีภาพย่อในเครื่องแล้วโชว์ทันที ไม่งั้นซ่อนภาพเก่าไว้
+   try {
+     const m = await ready('mid'); if (!m) return; put(m);

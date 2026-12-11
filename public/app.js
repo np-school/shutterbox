@@ -203,22 +203,32 @@ function draw() {
 addEventListener('hashchange', route);
 
 // ---------- โหลดภาพผ่าน Function พร้อม ID token ----------
+// v65: ภาพย่อแบบลิงก์ตรงจาก Drive (ถ้าเซิร์ฟเวอร์เปิด DIRECT_THUMBS) หมดอายุเร็ว → จำเวลาหมดอายุไว้ใน EXP · โหลดลิงก์ไม่ได้ 3 ครั้งติด = เลิกใช้ในรอบนี้ แล้วกลับไปโหลดผ่าน Function เหมือนเดิม
+const EXP = new Map(); let directFails = 0;
+const fresh = k => { const e = EXP.get(k); if (e && e < Date.now()) { cache.delete(k); EXP.delete(k); BIG.delete(k); } return cache.get(k); };
+const probe = u => new Promise((ok, no) => { const i = new Image(); i.referrerPolicy = 'no-referrer'; i.onload = ok; i.onerror = () => no(new Error('direct')); i.src = u; });
 const touch = k => { if (BIG.has(k)) { BIG.delete(k); BIG.add(k); } };
 function keep(k, url) {   // เก็บ blob URL; ภาพ mid/full เก็บแค่ 14 ภาพล่าสุด (คืนหน่วยความจำ ไม่ให้เครื่องอืดเมื่อดูภาพเต็มเยอะๆ)
   cache.set(k, url);
   if (k.endsWith('thumb')) return;
   BIG.delete(k); BIG.add(k);
-  while (BIG.size > 14) { const o = BIG.values().next().value; BIG.delete(o); URL.revokeObjectURL(cache.get(o)); cache.delete(o); }
+  while (BIG.size > 14) { const o = BIG.values().next().value; BIG.delete(o); URL.revokeObjectURL(cache.get(o)); cache.delete(o); EXP.delete(o); }
 }
-async function img(id, size) {
-  const k = id + size; if (cache.has(k)) { touch(k); return cache.get(k); }
+async function img(id, size, asBlob) {   // asBlob = ต้องการไบต์จริงของภาพ (เช่นวาดลง canvas) ห้ามใช้ลิงก์ตรง เพราะติด CORS
+  const k = id + size + (asBlob ? '#b' : ''), hit = fresh(k); if (hit) { touch(k); return hit; }
   if (inflight.has(k)) return inflight.get(k);   // ขอซ้ำพร้อมกัน (เช่นปกเดียวกันขึ้นหลายที่) ใช้คำขอเดียว
   const p = (async () => {
     // อัลบัม public: ไม่ต้องส่ง Authorization · อัลบัม members/staff/private: แนบ token เสมอ
     const headers = {};
     if (auth.currentUser) headers.Authorization = 'Bearer ' + await auth.currentUser.getIdToken();
-    const r = await fetch(`/api/image?id=${id}&size=${size}`, { headers });
+    const tryDirect = !asBlob && (size === 'thumb' || size === 'mid') && directFails < 3;
+    const r = await fetch(`/api/image?id=${id}&size=${size}&w=1${tryDirect ? '&fmt=url' : ''}`, { headers });
     if (!r.ok) throw new Error(r.status);
+    if ((r.headers.get('content-type') || '').includes('application/json')) {   // เซิร์ฟเวอร์ให้ลิงก์ตรงมา
+      const j = await r.json();
+      try { await probe(j.url); directFails = 0; keep(k, j.url); EXP.set(k, Date.now() + (j.ttl || 1200) * 1000); return j.url; }
+      catch { directFails++; const r2 = await fetch(`/api/image?id=${id}&size=${size}&w=1`, { headers }); if (!r2.ok) throw new Error(r2.status); const u2 = URL.createObjectURL(await r2.blob()); keep(k, u2); return u2; }
+    }
     const url = URL.createObjectURL(await r.blob()); keep(k, url); return url;
   })().finally(() => inflight.delete(k));
   inflight.set(k, p); return p;
@@ -244,7 +254,7 @@ async function loadThumb(t) {
     t.classList.add('in');
   } catch {}
 }
-const lazy = id => { const u = cache.get(id + 'thumb'); return `<img class="ph${u ? ' in' : ''}" data-id="${id}" alt="" decoding="async"${u ? ` src="${u}"` : ''}>`; };   // v25: ภาพที่เคยโหลดแล้วใส่ src ทันที ไม่กะพริบตอนสลับแท็บ
+const lazy = id => { const u = fresh(id + 'thumb'); return `<img class="ph${u ? ' in' : ''}" data-id="${id}" alt="" decoding="async"${u ? ` src="${u}"` : ''}>`; };   // v25: ภาพที่เคยโหลดแล้วใส่ src ทันที ไม่กะพริบตอนสลับแท็บ
 const watch = () => main.querySelectorAll('img[data-id]:not([src])').forEach(i => io.observe(i));
 
 // ---------- โหลด URL วิดีโอ (v36: สตรีมผ่านลิงก์ชั่วคราวที่เซ็นลายเซ็น ไม่โหลดทั้งไฟล์เป็น blob) ----------
@@ -252,21 +262,20 @@ async function setVideoSrc(vid) {
   const { data } = await call('videoUrl')({ id: vid.dataset.vid });
   vid.preload = 'metadata'; vid.src = data.url;   // โหลดแค่ metadata/เฟรมแรกก่อน ที่เหลือดึงตาม Range ตอนเล่น/เลื่อน
 }
-const vio = new IntersectionObserver(async es => {
-  for (const e of es) {
-    if (!e.isIntersecting) continue;
-    vio.unobserve(e.target);
-    const vid = e.target;
-    if (!vid.dataset.vid || vid.getAttribute('src')) continue;
-    vid.addEventListener('error', async () => {   // ลิงก์หมดอายุ (เปิดหน้าค้างไว้นาน) → ขอลิงก์ใหม่ 1 ครั้ง แล้วเล่นต่อจากตำแหน่งเดิม
-      if (vid.dataset.retry || !vid.isConnected) return; vid.dataset.retry = '1';
-      const t = vid.currentTime, playing = !vid.paused;
-      try { await setVideoSrc(vid); vid.addEventListener('loadedmetadata', () => { vid.currentTime = t; if (playing) vid.play().catch(() => {}); }, { once: true }); } catch (x) { console.warn('video retry', x); }
-    });
-    try { await setVideoSrc(vid); } catch (x) { console.warn('video load', x); }
-  }
-}, { rootMargin: '400px 0px' });
-const watchVid = () => main.querySelectorAll('video[data-vid]:not([src])').forEach(v => vio.observe(v));
+// v60: ไม่โหลดวิดีโออัตโนมัติอีกต่อไป — เดิมการ์ดวิดีโอทุกใบที่เลื่อนเข้าใกล้จอจะขอลิงก์ + ดึง metadata (สูงสุด 16 MiB ต่อใบ) ผ่านฟังก์ชัน video โดยตรง
+// ซึ่งคิดค่า "Network Internet Data Transfer Out" ของ Cloud Run Functions (ไม่ผ่าน Hosting จึงไม่เห็นในกราฟ Hosting) · ตอนนี้แสดงภาพปกเล็ก (~30KB) แล้วค่อยดึงวิดีโอเมื่อกดเล่นเท่านั้น
+const watchVid = () => {};
+async function playVid(b) {
+  const box = b.closest('.vbox'); if (!box || box.dataset.busy) return; box.dataset.busy = '1'; b.disabled = true; b.textContent = '…';
+  const vid = document.createElement('video'); vid.className = 'vthumb'; vid.dataset.vid = b.dataset.vid; vid.controls = true; vid.playsInline = true; vid.autoplay = true;
+  vid.addEventListener('error', async () => {   // ลิงก์หมดอายุ (เปิดหน้าค้างไว้นาน) → ขอลิงก์ใหม่ 1 ครั้ง แล้วเล่นต่อจากตำแหน่งเดิม
+    if (vid.dataset.retry || !vid.isConnected) return; vid.dataset.retry = '1';
+    const t = vid.currentTime, playing = !vid.paused;
+    try { await setVideoSrc(vid); vid.addEventListener('loadedmetadata', () => { vid.currentTime = t; if (playing) vid.play().catch(() => {}); }, { once: true }); } catch (x) { console.warn('video retry', x); }
+  });
+  try { await setVideoSrc(vid); box.replaceChildren(vid); vid.play().catch(() => {}); }
+  catch (x) { console.warn('video load', x); delete box.dataset.busy; b.disabled = false; b.textContent = '▶'; toast('เล่นวิดีโอไม่สำเร็จ ลองอีกครั้ง'); }
+}
 
 // ---------- หน้าผู้ใช้ ----------
 // ---------- การ์ดกิจกรรมแบบไทม์ไลน์ (v10): รูปใหญ่ · วันที่เป็นป้ายเหลือง · กิจกรรมหลายวันแสดงแยกรายวัน ----------
@@ -306,10 +315,17 @@ const pcPgs = a => {
 };
 // ช่างภาพ: ชิปรูป + ชื่อ กดไปอัลบั้มทั้งหมดของคนนั้น (สูงสุด 3 คน ที่เหลือเป็น +N)
 // ไทล์รายวัน (เฉพาะกิจกรรมหลายวันที่มีข้อมูล dayStats จากการซิงก์/อัปโหลด) กดแล้วเปิดภาพของวันนั้น
+// อัลบั้มย่อยแบบชื่อโฟลเดอร์ (เช่น แยกตามครู) · ข้อมูลจำนวน/ปกมาจากการซิงก์
+const SUB_MAX = 12;
+const pcSubs = a => {
+  const L = (a.subs || []).filter(s => s.count); if (!L.length) return '';
+  const more = L.length - SUB_MAX;
+  return `<div class="pc-days subs" data-n="${L.length} อัลบั้ม">${L.slice(0, SUB_MAX).map(s => `<a href="#act-${a.id}~f-${s.id}"><span class="pw">${s.coverId ? lazy(s.coverId) : '<span class="ph"></span>'}</span><b>${esc(s.name)}</b><i>${s.count} ภาพ</i></a>`).join('')}${more > 0 ? `<a class="more" href="#act-${a.id}">ดูอีก ${more} อัลบั้ม</a>` : ''}</div>`;
+};
 const pcDays = a => {
-  const ds = a.dayStats; if (!rng(a) || !ds) return '';
-  const L = Object.keys(ds).filter(k => k >= a.date && k <= a.dateEnd && ds[k].count).sort(); if (!L.length) return '';
-  return `<div class="pc-days" data-n="${L.length}">${L.map(k => `<a href="#act-${a.id}~${k}"><span class="pw">${ds[k].coverId ? lazy(ds[k].coverId) : '<span class="ph"></span>'}</span><b>วันที่ ${dayNo(a, k)}</b><span>${WDS[dow(k)]} ${sday(k)}</span><i>${ds[k].count} ภาพ</i></a>`).join('')}</div>`;
+  const ds = a.dayStats; if (!rng(a) || !ds) return pcSubs(a);
+  const L = Object.keys(ds).filter(k => k >= a.date && k <= a.dateEnd && ds[k].count).sort(); if (!L.length) return pcSubs(a);
+  return `<div class="pc-days" data-n="${L.length} วัน">${L.map(k => `<a href="#act-${a.id}~${k}"><span class="pw">${ds[k].coverId ? lazy(ds[k].coverId) : '<span class="ph"></span>'}</span><b>วันที่ ${dayNo(a, k)}</b><span>${WDS[dow(k)]} ${sday(k)}</span><i>${ds[k].count} ภาพ</i></a>`).join('')}</div>`;
 };
 const NEW_DAYS = 7;
 const isNew = a => { const d = a.dateEnd || a.date; if (!d) return false; const x = (Date.now() - new Date(d + 'T23:59:59+07:00')) / 864e5; return x >= -1 && x <= NEW_DAYS; };
@@ -422,7 +438,7 @@ const photos = list => {
   }
   if (vids.length) {
     html += `<div class="alb-sec-hd"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3V10z"/></svg>วิดีโอ <span class="sec-cnt">${vids.length}</span></div>`;
-    html += '<div class="vgrid">' + vids.map(p => `<div class="vcard"><video class="vthumb" data-vid="${p.id}" preload="none" muted playsinline controls></video><span class="vname">${esc(p.name || '')}</span></div>`).join('') + '</div>';
+    html += '<div class="vgrid">' + vids.map(p => `<div class="vcard"><div class="vbox"><img class="vposter" data-id="${p.id}" alt=""><button type="button" class="vplay" data-a="vplay" data-vid="${p.id}" aria-label="เล่นวิดีโอ ${esc(p.name || '')}">▶</button></div><span class="vname">${esc(p.name || '')}</span></div>`).join('') + '</div>';
   }
   return html;
 };
@@ -436,34 +452,46 @@ async function act(raw) {
   if (location.hash !== '#act-' + raw) return;
   S.alb = { a, all: albumPhotos(id), day }; album(true);
 }
-const albSub = (a, day, n, hid) => [day ? `${a.date && day >= a.date && day <= (a.dateEnd || a.date) ? 'วันที่ ' + dayNo(a, day) + ' · ' : ''}${WDS[dow(day)]} ${sday(day)} ${pd(day).y}` : fmtR(a), n + ' ภาพ' + (S.edit && hid ? ` (ซ่อน ${hid})` : '')].filter(Boolean).join(' · ');
+// อัลบั้มย่อย = โฟลเดอร์ย่อยใน Drive · ใช้ ~f-<id โฟลเดอร์> ต่อท้ายลิงก์ (ช่องเดียวกับแท็บวัน)
+const subOf = (a, key) => key.startsWith('f-') ? (a.subs || []).find(x => x.id === key.slice(2)) : null;
+const inKey = (a, key) => { const s = subOf(a, key); return s ? p => p.sub === s.id : key && !key.startsWith('f-') ? p => pday(p) === key : () => true; };
+const subCards = (a, vis) => (a.subs || []).map(s => { const L = vis.filter(p => p.sub === s.id), c = L.find(p => p.type !== 'video');
+  return L.length ? `<a class="subal" href="#act-${a.id}~f-${s.id}">${cover(c?.id)}<b>${esc(s.name)}</b><small>${L.length} ภาพ</small></a>` : ''; }).join('');
+const albSub = (a, day, n, hid) => subOf(a, day) ? `${esc(subOf(a, day).name)} · ${n} ภาพ${S.edit && hid ? ` (ซ่อน ${hid})` : ''}` : [day && !day.startsWith('f-') ? `${a.date && day >= a.date && day <= (a.dateEnd || a.date) ? 'วันที่ ' + dayNo(a, day) + ' · ' : ''}${WDS[dow(day)]} ${sday(day)} ${pd(day).y}` : fmtR(a), n + ' ภาพ' + (S.edit && hid ? ` (ซ่อน ${hid})` : '')].filter(Boolean).join(' · ');
 function album(fresh) {
   if (S.admin && !S.pgData && !S.pgP) pgLoad().catch(() => {});   // v33: อุ่นฟังก์ชัน + โหลดรายชื่อช่างภาพรอไว้ กดเลือกแล้วขึ้นทันที
-  const { a, all, day } = S.alb, vis = S.edit ? all : all.filter(shown), list = day ? vis.filter(p => pday(p) === day) : vis; S.list = list;
+  const { a, all, day } = S.alb, vis = S.edit ? all : all.filter(shown), list = vis.filter(inKey(a, day)); S.list = list;
+  const sub = subOf(a, day), cards = sub ? '' : subCards(a, vis);
+  const subNav = sub ? `<p><a class="btn line sm" href="#act-${a.id}">← อัลบั้มย่อยทั้งหมด</a></p>` : cards && !day ? `<div class="subals">${cards}</div>` : '';
   const dk = [...new Set(vis.map(pday).filter(Boolean))].sort();
-  const tabs = rng(a) && dk.length > 1 ? `<nav class="dtabs" aria-label="เลือกวัน"><a href="#act-${a.id}" class="${day ? '' : 'on'}">ทุกวัน<small>${vis.length}</small></a>${dk.map(k => `<a href="#act-${a.id}~${k}" class="${day === k ? 'on' : ''}">${k >= a.date && k <= a.dateEnd ? 'วันที่ ' + dayNo(a, k) + ' · ' : ''}${WDS[dow(k)]} ${sday(k)}<small>${vis.filter(p => pday(p) === k).length}</small></a>`).join('')}</nav>` : '';
+  const tabs = !sub && rng(a) && dk.length > 1 ? `<nav class="dtabs" aria-label="เลือกวัน"><a href="#act-${a.id}" class="${day ? '' : 'on'}">ทุกวัน<small>${vis.length}</small></a>${dk.map(k => `<a href="#act-${a.id}~${k}" class="${day === k ? 'on' : ''}">${k >= a.date && k <= a.dateEnd ? 'วันที่ ' + dayNo(a, k) + ' · ' : ''}${WDS[dow(k)]} ${sday(k)}<small>${vis.filter(p => pday(p) === k).length}</small></a>`).join('')}</nav>` : '';
   const hid = all.filter(p => p.hidden).length, days = all.map(pday).filter(Boolean).sort(), lo = days[0] || '', hi = days[days.length - 1] || '';
   // ปุ่มดาวน์โหลด/แชร์เฉพาะ login · ปุ่มเข้าสู่ระบบสำหรับคนที่ยังไม่ login
   const loginPrompt = S.user ? '' : `<button class="btn" id="l">เข้าสู่ระบบเพื่อดาวน์โหลด</button>`;
   const ACCESS_LABEL = { public: '🌐 สาธารณะ', members: '🏫 บุคลากรโรงเรียน', staff: '🔒 เจ้าหน้าที่', private: '👤 เฉพาะรายชื่อ' };
   const accLabel = ACCESS_LABEL[a.access] || ACCESS_LABEL.members;
-  const add = `<span class="row">${S.user ? `<button class="btn line" data-a="ashare">แชร์อัลบั้ม</button>${S.edit ? '' : dlBtns(vis, list, day)}` : loginPrompt}${S.admin ? `<button class="btn line" data-a="ainfo" data-id="${a.id}">แก้ชื่อ/วันที่</button><button class="btn line" data-a="aaccess" data-id="${a.id}" title="สิทธิ์การเข้าถึง">${accLabel}</button><button class="btn line" data-a="aedit">${S.edit ? 'เสร็จสิ้น' : 'เลือกภาพ/ซ่อนภาพ'}</button><button class="btn" data-a="add" data-id="${a.id}">＋ เพิ่มภาพในกิจกรรมนี้</button><button class="btn line danger" data-a="adel" data-id="${a.id}">ลบอัลบั้ม</button>` : canUp(a) ? `<button class="btn" data-a="add" data-id="${a.id}">＋ เพิ่มภาพในกิจกรรมนี้</button>` : ''}</span>`;
+  // v55: แถวบน = ปุ่มของผู้ชม (แชร์ · ดาวน์โหลดเมนูเดียว) · ปุ่มแอดมินแยกเป็นกล่อง 2 กลุ่ม + ลิงก์ลบอัลบั้มอยู่ขวาสุด
+  const addBtn = `<button class="btn" data-a="add" data-id="${a.id}">＋ เพิ่มภาพ</button>`;
+  const add = `<span class="row">${S.user ? `<button class="btn line" data-a="ashare">แชร์</button>${S.edit ? '' : dlMenu(vis, list, day)}` : loginPrompt}${!S.admin && canUp(a) ? addBtn : ''}</span>`;
+  const tools = S.admin ? `<section class="atools" aria-label="เครื่องมือแอดมิน"><div class="ag"><small>จัดการภาพ</small><div class="ar">${addBtn}<button class="btn line" data-a="aedit">${S.edit ? 'เสร็จสิ้น' : 'เลือก/ซ่อนภาพ'}</button><button class="btn line" data-a="adup">ตรวจภาพซ้ำ</button><button class="btn line" data-a="syncone" data-id="${a.id}" title="ดึงรูปและโฟลเดอร์ย่อยของอัลบั้มนี้จาก Google Drive">ซิงก์อัลบั้มนี้</button></div></div>`
+    + `<div class="ag"><small>ข้อมูลอัลบั้ม</small><div class="ar"><button class="btn line" data-a="ainfo" data-id="${a.id}">แก้ชื่อ/วันที่</button><button class="btn line" data-a="aaccess" data-id="${a.id}" title="สิทธิ์การเข้าถึง: ${esc(accLabel)}">สิทธิ์เข้าถึง</button><button class="btn line" data-a="pgm" data-id="${a.id}">ช่างภาพ</button></div></div>`
+    + `<button type="button" class="alink" data-a="adel" data-id="${a.id}">ลบอัลบั้ม…</button></section>` : '';
   const ebar = S.edit ? `<div class="ebar"><div class="row"><label>จากวันที่<input type="date" id="df" value="${S.df}"></label><label>ถึงวันที่<input type="date" id="dt" value="${S.dt}"></label></div>`
     + `<p class="mut">${lo ? `เลือกช่วงวันที่ได้อิสระ รวมถึงวันที่ย้อนหลัง (ภาพในอัลบั้มนี้ถ่ายระหว่าง ${fmt(lo)} ถึง ${fmt(hi)}) หรือแตะที่ภาพเพื่อเลือกทีละภาพ` : 'แตะที่ภาพเพื่อเลือก'}</p>`
     + `<div class="row"><button class="btn line" data-a="aall">เลือกทั้งหมด</button><button class="btn line" data-a="anone">ล้างที่เลือก</button><span class="mut" id="ecnt"></span></div>`
     + `<div class="row"><button class="btn hide" id="ehide" data-a="ahide"></button><button class="btn line hide" id="eshow" data-a="ashow"></button></div>`
     + `<div class="row eops"><button class="btn line hide" id="ecov" data-a="acov">ตั้งเป็นปกอัลบั้ม</button><button class="btn line hide" id="ecovd" data-a="acovd"></button><button class="btn line hide" id="emvd" data-a="amvd"></button><button class="btn line hide" id="emva" data-a="amva"></button><button class="btn line danger hide" id="edelp" data-a="adelp"></button></div></div>` : '';
   const pgs = (a.photographers || []).map(pf);
-  const pgHtml = pgs.length || S.admin ? `<div class="pgs"><span class="mut">ถ่ายภาพโดย</span>${pgs.length ? pgs.map(x => `<a class="pg" href="#pg-${encodeURIComponent(x.email)}" title="ดูอัลบั้มทั้งหมดของ ${esc(x.name || x.email)}">${uAv(x)}${esc(x.name || x.email)}</a>`).join('') : '<span class="mut">ยังไม่ระบุช่างภาพ</span>'}${S.admin ? `<button class="btn line sm" data-a="pgm" data-id="${a.id}">เลือกช่างภาพ</button>` : ''}</div>` : '';
+  const pgHtml = pgs.length || S.admin ? `<div class="pgs">${S.admin ? `<span class="achip">${accLabel}</span>` : ''}<span class="mut">ถ่ายภาพโดย</span>${pgs.length ? pgs.map(x => `<a class="pg" href="#pg-${encodeURIComponent(x.email)}" title="ดูอัลบั้มทั้งหมดของ ${esc(x.name || x.email)}">${uAv(x)}${esc(x.name || x.email)}</a>`).join('') : '<span class="mut">ยังไม่ระบุช่างภาพ</span>'}</div>` : '';
   const body = S.dl && !S.edit ? dlGrid(list) : !S.edit ? photos(list) : list.length ? '<div class="grid">' + list.map((p, i) => `<div class="card pk${p.hidden ? ' hid' : ''}${S.pick.has(p.id) ? ' on' : ''}" data-n="${String(i + 1).padStart(2, '0')}" data-a="asel" data-pid="${p.id}" title="${esc(pday(p))}">${lazy(p.id)}<span class="ck" aria-hidden="true"></span></div>`).join('') + '</div>' : '<p class="mut c">ไม่พบภาพ</p>';
-  main.innerHTML = bar(add) + hero(esc(a.name), albSub(a, day, list.length, hid), 1) + pgHtml + tabs + ebar + '<div id="abody">' + body + '</div>' + (S.dl && !S.edit ? dlBar() : '');
+  main.innerHTML = bar(add) + hero(esc(a.name), albSub(a, day, list.length, hid), 1) + pgHtml + tools + tabs + ebar + subNav + '<div id="abody">' + body + '</div>' + (S.dl && !S.edit ? dlBar() : '');
   pills(); watch(); watchVid(); editStat(); dlStat(); if (fresh) fadeMain('fade');
   if (!S.user) { const lb = $('#l'); if (lb) lb.onclick = login; }
 }
 function albumSwap(h) {   // v25: กดแท็บวัน = แถบสีเลื่อนไปที่แท็บใหม่ + เปลี่ยนเฉพาะภาพกับตัวเลขใต้ชื่อ (ส่วนหัว/ช่างภาพ/แท็บอยู่กับที่ ไม่กระพริบ)
   if (!h.startsWith('act-') || !S.alb || S.edit || S.dl || !S.ph?.has(S.alb.a.id)) return false;
   const [id, day = ''] = h.slice(4).split('~'), { a, all } = S.alb, bar = main.querySelector('.dtabs'), body = $('#abody');
-  if (id !== a.id || !bar || !body) return false;
+  if (id !== a.id || !bar || !body || a.subs?.length) return false;
   const links = [...bar.querySelectorAll(':scope>a')], to = links.findIndex(x => x.getAttribute('href') === '#act-' + a.id + (day ? '~' + day : '')), from = links.findIndex(x => x.classList.contains('on'));
   if (to < 0) return false;
   const vis = all.filter(shown), list = day ? vis.filter(p => pday(p) === day) : vis;
@@ -506,7 +534,7 @@ document.addEventListener('click', e => {
   if (k === 'aedit') { S.edit = !S.edit; S.dl = false; S.pick = new Set(); S.df = S.dt = ''; album(); }
   else if (!S.edit) return;
   else if (k === 'asel') { const id = b.dataset.pid; S.pick.has(id) ? S.pick.delete(id) : S.pick.add(id); b.classList.toggle('on'); editStat(); }
-  else if (k === 'aall') { S.df = S.dt = ''; $('#df').value = $('#dt').value = ''; S.pick = new Set(S.alb.all.map(p => p.id)); syncPick(); }
+  else if (k === 'aall') { S.df = S.dt = ''; $('#df').value = $('#dt').value = ''; S.pick = new Set((subOf(S.alb.a, S.alb.day) ? S.list : S.alb.all).map(p => p.id)); syncPick(); }
   else if (k === 'anone') { S.df = S.dt = ''; $('#df').value = $('#dt').value = ''; S.pick = new Set(); syncPick(); }
   else if (k === 'ahide') setHidden(true);
   else if (k === 'ashow') setHidden(false);
@@ -514,7 +542,7 @@ document.addEventListener('click', e => {
 main.addEventListener('change', e => {
   if (!S.edit || (e.target.id !== 'df' && e.target.id !== 'dt')) return;
   S.df = $('#df').value; S.dt = $('#dt').value;
-  S.pick = new Set(S.df || S.dt ? S.alb.all.filter(p => { const d = pday(p); return d && (!S.df || d >= S.df) && (!S.dt || d <= S.dt); }).map(p => p.id) : []);
+  S.pick = new Set(S.df || S.dt ? (subOf(S.alb.a, S.alb.day) ? S.list : S.alb.all).filter(p => { const d = pday(p); return d && (!S.df || d >= S.df) && (!S.dt || d <= S.dt); }).map(p => p.id) : []);
   syncPick();
 });
 
@@ -588,16 +616,71 @@ async function savePG() {   // v33: อัปเดตหน้าจอทั�
     draw(); toast('บันทึกช่างภาพแล้ว');
   } catch (er) { if (a) a.photographers = prev; draw(); toast('บันทึกช่างภาพไม่สำเร็จ: ' + er.message); }
 }
-// v37 ---------- แชร์อัลบั้ม + แก้ชื่อ/วันที่ของอัลบั้ม ----------
-// แชร์: ส่งลิงก์ #act-ID (ถ้าเปิดแท็บวันอยู่ จะเป็นลิงก์เฉพาะวันนั้น) ผู้รับต้องล็อกอินด้วยบัญชีโรงเรียนจึงจะเห็นภาพ
-async function shareAlbum() {
+// v51 ---------- แชร์อัลบั้ม: หน้าต่างแสดงข้อความ + ตัวอย่างการ์ดลิงก์บนคอม/ไอแพด/มือถือ ----------
+// ลิงก์ที่แชร์คือ /s/ID (ถ้าเปิดแท็บวันอยู่ จะเป็นลิงก์เฉพาะวันนั้น) · ผู้รับต้องล็อกอินด้วยบัญชีโรงเรียนจึงจะเห็นภาพ (ยกเว้นอัลบั้มสาธารณะ)
+// shareMeta ต้องให้ผลตรงกับ exports.share ใน functions/index.js (ชื่อ/คำอธิบาย/ภาพปกที่แอปแชทอ่านไปแสดง)
+function shareCoverId(a) {
+  const L = albumPhotos(a.id).filter(p => p.type !== 'video' && !p.hidden);
+  return L.some(p => p.id === a.coverId) ? a.coverId : (L[0]?.id || null);
+}
+function shareMeta(a) {
+  const priv = a.access === 'private', pub = a.access === 'public';
+  return {
+    title: priv ? 'อัลบั้มส่วนตัว · ShutterBox' : a.name,
+    desc: [priv ? '' : fmtR(a), pub ? '' : 'ต้องเข้าสู่ระบบเพื่อดูภาพ'].filter(Boolean).join(' · ') || 'ShutterBox',
+    cover: pub ? shareCoverId(a) : (a.shareCover === true && !priv && a.coverId ? a.coverId : null)   // ไม่ใช่สาธารณะ: ใช้โลโก้ เว้นแต่แอดมินเปิด shareCover · v61: สาธารณะแต่ภาพปกใช้ไม่ได้ → ใช้ภาพแรกที่แสดงได้ (ตรงกับฝั่งเซิร์ฟเวอร์)
+  };
+}
+function shareAlbum() {
   if (!S.alb) return;
-  const { a, day } = S.alb, url = location.origin + '/s/' + a.id + (day ? '~' + day : ''), text = [a.name, fmtR(a)].filter(Boolean).join(' · ');
-  const msg = text + '\n' + url;   // ชื่อกิจกรรมอยู่บน ลิงก์อยู่ล่าง
-  // มือถือใช้เมนูแชร์ · คอมพิวเตอร์คัดลอกเอง เพราะเมนูแชร์ของแต่ละระบบคัดลอกไม่เหมือนกัน
-  if (navigator.share && matchMedia('(pointer: coarse)').matches) { try { await navigator.share({ text: msg }); return; } catch (e) { if (e.name === 'AbortError') return; } }
-  try { await navigator.clipboard.writeText(msg); toast('คัดลอกชื่ออัลบั้มและลิงก์แล้ว' + (DOMAIN ? ' · เปิดได้เฉพาะบัญชี @' + DOMAIN : '')); }
-  catch { prompt('คัดลอกลิงก์นี้เพื่อแชร์', msg); }
+  const { a, day } = S.alb, url = location.origin + '/s/' + a.id + (day ? '~' + day : ''), meta = shareMeta(a);
+  const text0 = [a.name, fmtR(a)].filter(Boolean).join(' · ');   // ชื่อกิจกรรมอยู่บน ลิงก์อยู่ล่าง
+  const coarse = matchMedia('(pointer: coarse)').matches, canNative = !!navigator.share && coarse;   // มือถือ/ไอแพดใช้เมนูแชร์ · คอมพิวเตอร์คัดลอกเอง
+  const dev0 = innerWidth < 700 ? 'm' : coarse && innerWidth < 1200 ? 't' : 'd';
+  closePG();
+  const m = document.createElement('div'); m.id = 'pgm'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-label', 'แชร์อัลบั้ม');
+  const msg = () => { const t = $('#shmsg').value.trim(); return (t ? t + '\n' : '') + url; };
+  const notesOf = () => { const meta = shareMeta(a); return [a.access !== 'public' ? 'ผู้รับต้องล็อกอินด้วยบัญชี' + (DOMAIN ? ' @' + DOMAIN : 'โรงเรียน') + ' จึงจะเห็นภาพ' : '', a.access === 'private' ? 'อัลบั้มส่วนตัวจะไม่แสดงชื่อและภาพปกในการ์ดลิงก์' : a.access !== 'public' ? (meta.cover ? 'ภาพปกในการ์ดลิงก์เปิดดูได้ทุกคนที่มีลิงก์' : 'ไม่แสดงภาพปกในการ์ดลิงก์') : ''].filter(Boolean); };
+  m.innerHTML = `<div class="pgm-b shr"><h3>แชร์อัลบั้ม</h3><p class="mut">ข้อความที่จะส่งไป · แก้ไขได้ ลิงก์จะต่อท้ายให้เสมอ</p>`
+    + `<textarea id="shmsg" rows="2" maxlength="300" aria-label="ข้อความที่จะแชร์">${esc(text0)}</textarea><div class="shurl">${esc(url)}</div>`
+    + `<div class="shtabs" role="tablist" aria-label="ตัวอย่างบนอุปกรณ์">${[['d', 'คอมพิวเตอร์'], ['t', 'ไอแพด'], ['m', 'มือถือ']].map(([k, n]) => `<button type="button" role="tab" data-a="shdev" data-dev="${k}" aria-selected="${k === dev0}">${n}</button>`).join('')}</div>`
+    + `<div class="shstage"><div class="shdev" id="shdev" data-dev="${dev0}"><div class="shbar"><i></i><i></i><i></i><span>แชท</span></div><div class="shchat"><div class="shbub"><div class="shtxt" id="shtxt"></div>`
+    + `<div class="shcard"><div class="shimg"><img id="shimg" alt="" src="/icons/icon-192.png" class="ic"></div><div class="shmeta"><small>${esc(location.host)}</small><b>${esc(meta.title)}</b><span>${esc(meta.desc)}</span></div></div></div></div></div></div>`
+    + `<p class="mut shnote">ตัวอย่างจำลอง หน้าตาจริงต่างกันเล็กน้อยตามแอป (LINE, Facebook, Messenger)<span id="shnotes"></span></p>`
+    + (S.admin && a.access !== 'public' && a.access !== 'private' && a.coverId ? `<label class="shsw"><input type="checkbox" id="shcov"${a.shareCover ? ' checked' : ''}><span>แสดงภาพปกในการ์ดลิงก์ <small class="mut">ทุกคนที่มีลิงก์จะเห็นภาพปกใบนี้ (แอดมินตั้งค่า)</small></span></label>` : '')
+    + `<div class="foot"><span></span><span class="row">${canNative ? '<button type="button" class="btn line" data-a="shnative">แชร์ผ่านแอป</button>' : ''}<button type="button" class="btn" data-a="shcopy">คัดลอกข้อความ</button><button type="button" class="btn line" data-a="aix">ปิด</button></span></div></div>`;
+  m.addEventListener('click', async e => {
+    if (e.target === m) return closePG();
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    if (b.dataset.a === 'shdev') {
+      $('#shdev').dataset.dev = b.dataset.dev;
+      m.querySelectorAll('[data-a="shdev"]').forEach(x => x.setAttribute('aria-selected', x === b));
+    } else if (b.dataset.a === 'shnative') {
+      try { await navigator.share({ text: msg() }); closePG(); } catch (er) { if (er.name !== 'AbortError') toast('เปิดเมนูแชร์ไม่สำเร็จ ลองกดคัดลอกแทน'); }
+    } else if (b.dataset.a === 'shcopy') {
+      try { await navigator.clipboard.writeText(msg()); closePG(); toast('คัดลอกข้อความและลิงก์แล้ว' + (DOMAIN && a.access !== 'public' ? ' · เปิดได้เฉพาะบัญชี @' + DOMAIN : '')); }
+      catch { prompt('คัดลอกข้อความนี้เพื่อแชร์', msg()); }
+    }
+  });
+  m.addEventListener('keydown', e => { if (e.key === 'Escape') closePG(); });
+  document.body.appendChild(m); S.pgm = 'share';
+  const pv = () => { $('#shtxt').textContent = msg(); };
+  $('#shmsg').oninput = pv; pv();
+  $('[data-a="shcopy"]').focus();
+  const paint = () => {   // ภาพปก + หมายเหตุ ตามสถานะล่าสุดของอัลบั้ม (เรียกซ้ำเมื่อแอดมินสลับสวิตช์)
+    const c = shareMeta(a).cover, i = $('#shimg'); if (!i) return;
+    $('#shnotes').textContent = notesOf().length ? ' · ' + notesOf().join(' · ') : '';
+    if (!c) { i.src = '/icons/icon-192.png'; i.classList.add('ic'); return; }
+    img(c, 'thumb').then(u => { if (i.isConnected) { i.src = u; i.classList.remove('ic'); } }).catch(() => {});   // โหลดไม่ได้ก็คงโลโก้ไว้
+  };
+  paint();
+  const sw = $('#shcov');
+  if (sw) sw.onchange = async () => {
+    sw.disabled = true; const on = sw.checked;
+    try { await call('setShareCover')({ id: a.id, on }); if (on) a.shareCover = true; else delete a.shareCover; paint(); toast(on ? 'เปิดแสดงภาพปกในลิงก์แล้ว' : 'ปิดแสดงภาพปกในลิงก์แล้ว (LINE/Facebook อาจแคชของเดิมไว้สักพัก)'); }
+    catch (er) { sw.checked = !on; toast('บันทึกไม่สำเร็จ: ' + er.message); }
+    sw.disabled = false;
+  };
 }
 function openInfo(id) {
   const a = S.acts.find(x => x.id === id); if (!a) return; closePG();
@@ -673,6 +756,7 @@ async function saveAccess(btn) {
     const memberUpload = (access === 'members' || access === 'private') && $('#acc-upchk').checked;
     await call('setAccess')({ id, access, allowedEmails, memberUpload });
     a.access = access; a.allowedEmails = allowedEmails; if (memberUpload) a.memberUpload = true; else delete a.memberUpload;
+    if (access === 'private' || access === 'public') delete a.shareCover;
     closePG(); if (S.alb && S.alb.a.id === id) { S.alb.a = a; album(); }
     const LABEL = { public: 'สาธารณะ', members: 'บุคลากรโรงเรียน', staff: 'เจ้าหน้าที่', private: 'เฉพาะรายชื่อ' };
     toast('ตั้งสิทธิ์เป็น: ' + LABEL[access] + (memberUpload ? ' · เพิ่มภาพได้' : ''));
@@ -753,9 +837,87 @@ async function doMove(extra, okMsg) {
     await reloadAlbum(); toast(r.failed ? `ย้ายแล้ว ${r.ok} ภาพ ย้ายไม่สำเร็จ ${r.failed} ภาพ: ${r.error}` : okMsg(r.ok));
   } catch (er) { toast(er.message); }
 }
+// v54 ---------- ตรวจภาพซ้ำ/ใกล้เคียง: ซ้ำเป๊ะดูจาก md5 ของ Drive (ไม่โหลดรูป) · คล้ายกันใช้ dHash จากรูปย่อที่เบราว์เซอร์แคชไว้แล้ว · ย้ายที่เลือกไปถังขยะใน Drive ----------
+// dup:start
+const exifMs = t => { const m = String(t || '').match(/^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/); return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null; };
+const ham = (a, b) => { let n = 0; for (let i = 0; i < 64; i++) if (a[i] !== b[i]) n++; return n; };
+const dupSize = f => (f.w && f.h ? `${f.w}×${f.h} · ` : '') + (f.s ? (f.s / 1048576).toFixed(1) + ' MB' : '');
+function dupPairs(files) {   // จับคู่เฉพาะภาพที่ถ่ายห่างกันไม่เกิน 3 นาที (ไม่มีเวลาถ่าย: เทียบกับภาพชื่อติดกัน 4 ใบ) · ลดจำนวนรูปที่ต้องเปรียบเทียบ
+  const A = files.filter(f => f.t != null).sort((x, y) => x.t - y.t), B = files.filter(f => f.t == null).sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true })), out = [];
+  for (let i = 0; i < A.length; i++) for (let j = i + 1; j < A.length && j <= i + 12 && A[j].t - A[i].t <= 180000; j++) out.push([A[i].id, A[j].id]);
+  for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length && j <= i + 4; j++) out.push([B[i].id, B[j].id]);
+  return out;
+}
+function dupGroups(v) {
+  const par = new Map(v.files.map(f => [f.id, f.id])), find = x => { while (par.get(x) !== x) { par.set(x, par.get(par.get(x))); x = par.get(x); } return x; };
+  const uni = (a, b) => { a = find(a); b = find(b); if (a !== b) par.set(a, b); };
+  const byMd = new Map(); v.files.forEach(f => f.m && (byMd.get(f.m) || byMd.set(f.m, []).get(f.m)).push(f.id));
+  byMd.forEach(L => L.slice(1).forEach(i => uni(L[0], i)));
+  v.pairs.forEach(([a, b]) => { const x = v.hash.get(a), y = v.hash.get(b); if (x && y && ham(x, y) <= v.thr) uni(a, b); });
+  const gs = new Map(); v.files.forEach(f => { const r = find(f.id); (gs.get(r) || gs.set(r, []).get(r)).push(f); });
+  return [...gs.values()].filter(g => g.length > 1).map(fs => {
+    const best = fs.reduce((b, f) => (f.w * f.h > b.w * b.h || (f.w * f.h === b.w * b.h && f.s > b.s) ? f : b), fs[0]);   // เก็บภาพความละเอียด/ขนาดไฟล์มากสุดไว้
+    return { fs, best: best.id, exact: fs.every(f => f.m && f.m === fs[0].m) };
+  }).sort((a, b) => (b.exact - a.exact) || b.fs.length - a.fs.length);
+}
+// dup:end
+async function dHash(id) {
+  const im = new Image(); im.src = await img(id, 'thumb', true); await im.decode();   // v65: ต้องใช้ไบต์จริงวาดลง canvas จึงไม่ใช้ลิงก์ตรง
+  const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; return [c, x]; };
+  const [c1, x1] = mk(72, 64), [, x2] = mk(9, 8); x1.drawImage(im, 0, 0, 72, 64); x2.drawImage(c1, 0, 0, 9, 8);   // ย่อสองขั้นกันภาพแตกเป็นเม็ด
+  const d = x2.getImageData(0, 0, 9, 8).data, g = i => d[i] * .299 + d[i + 1] * .587 + d[i + 2] * .114; let h = '';
+  for (let r = 0; r < 8; r++) for (let q = 0; q < 8; q++) h += g((r * 9 + q) * 4) > g((r * 9 + q + 1) * 4) ? '1' : '0';
+  return h;
+}
+function dupSum() {
+  const v = S.dup; if (!v) return; const L = [...v.trash].map(i => v.byId.get(i)).filter(Boolean), mb = L.reduce((n, f) => n + f.s, 0) / 1048576, go = $('#dpgo');
+  $('#dpsum').textContent = L.length ? `เลือกแล้ว ${L.length} ภาพ · คืนพื้นที่ Drive ประมาณ ${mb.toFixed(1)} MB` : ''; go.disabled = !L.length; go.textContent = L.length ? `ย้ายไปถังขยะ (${L.length})` : 'ย้ายไปถังขยะ';
+}
+function dupRender(reset) {
+  const v = S.dup, gs = dupGroups(v), box = $('#dpl'); if (!box) return;
+  if (reset) v.trash = new Set(gs.flatMap(g => g.fs.filter(f => f.id !== g.best).map(f => f.id)));
+  $('#dpst').textContent = gs.length ? `พบ ${gs.length} กลุ่ม (ซ้ำเป๊ะ ${gs.filter(g => g.exact).length} · คล้ายกัน ${gs.filter(g => !g.exact).length})` : '';
+  box.innerHTML = gs.length ? gs.map((g, n) => `<div class="dg"><b>กลุ่ม ${n + 1} <i>${g.exact ? 'ซ้ำเป๊ะ' : 'คล้ายกัน'}</i><span class="mut">${g.fs.length} ภาพ</span></b><div class="dr">${g.fs.map(f =>
+    `<label class="dt ${f.id === g.best ? 'best' : ''}"><img data-id="${f.id}" alt="${esc(f.name)}"><small>${esc(f.name)}</small><small>${esc(dupSize(f))}</small>${f.id === g.best ? '<small><b>แนะนำให้เก็บ</b></small>' : ''}<span><input type="checkbox" data-id="${f.id}" ${v.trash.has(f.id) ? 'checked' : ''}> ย้ายไปถังขยะ</span></label>`).join('')}</div></div>`).join('')
+    : '<p class="mut">ไม่พบภาพซ้ำหรือใกล้เคียงในอัลบั้มนี้ · ลองเลือก "หลวม" เพื่อให้จับภาพที่ต่างกันเล็กน้อยด้วย</p>';
+  box.querySelectorAll('img[data-id]').forEach(im => img(im.dataset.id, 'thumb').then(u => { im.src = u; }).catch(() => {}));
+  dupSum();
+}
+async function openDup() {
+  closePG(); const a = S.alb.a;
+  const m = document.createElement('div'); m.id = 'pgm'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-label', 'ตรวจภาพซ้ำ');
+  m.innerHTML = `<div class="pgm-b dup"><h3>ตรวจภาพซ้ำ/ใกล้เคียง</h3><p class="mut">${esc(a.name)} · ไฟล์ที่ติ๊กจะถูกย้ายไปถังขยะใน Google Drive (กู้คืนได้จาก Drive)</p>
+<div class="dtop"><label>ความคล้าย <select id="dpthr"><option value="3">เข้มงวด</option><option value="6" selected>ปกติ</option><option value="10">หลวม</option></select></label><span id="dpst" class="mut" role="status"></span></div>
+<div class="dpl" id="dpl"></div><div class="foot"><span id="dpsum" class="mut"></span><span class="row"><button type="button" class="btn line" data-a="aix">ปิด</button><button type="button" class="btn danger" id="dpgo" data-a="dupgo" disabled>ย้ายไปถังขยะ</button></span></div></div>`;
+  document.body.appendChild(m); S.pgm = 'dup';
+  const v = S.dup = { thr: 6, trash: new Set(), hash: new Map(), pairs: [], files: [], byId: new Map() }, st = $('#dpst'), live = () => S.pgm === 'dup' && S.dup === v;
+  $('#dpthr').onchange = e => { v.thr = +e.target.value; dupRender(true); };
+  $('#dpl').onchange = e => { const i = e.target.dataset.id; if (!i) return; e.target.checked ? v.trash.add(i) : v.trash.delete(i); dupSum(); };
+  try {
+    st.textContent = 'กำลังอ่านข้อมูลไฟล์จาก Drive...';
+    const mine = new Map(S.alb.all.filter(p => p.type !== 'video').map(p => [p.id, p]));
+    const rows = (await call('dupInfo')({ id: a.id })).data.files.filter(f => mine.has(f.i)); if (!live()) return;
+    v.files = rows.map(f => ({ id: f.i, m: f.m, t: exifMs(f.t), w: f.w, h: f.h, s: f.s, name: mine.get(f.i).name || f.i })); v.byId = new Map(v.files.map(f => [f.id, f]));
+    v.pairs = dupPairs(v.files);
+    const need = [...new Set(v.pairs.flat())], q = need.slice(); let n = 0;
+    await Promise.all(Array.from({ length: 4 }, async () => { while (q.length && live()) { const id = q.shift(); try { v.hash.set(id, await dHash(id)); } catch {} st.textContent = `กำลังเปรียบเทียบภาพ ${++n} / ${need.length}`; } }));
+    if (!live()) return; dupRender(true);
+  } catch (er) { if (live()) st.textContent = er.message || 'ตรวจไม่สำเร็จ'; }
+}
+async function dupGo(btn) {
+  const v = S.dup; if (!v || !v.trash.size) return; const gs = dupGroups(v);
+  if (gs.some(g => g.fs.every(f => v.trash.has(f.id)))) return toast('มีกลุ่มที่ติ๊กทิ้งครบทุกภาพ ต้องเหลืออย่างน้อย 1 ภาพต่อกลุ่ม');
+  const ids = gs.flatMap(g => g.fs.filter(f => v.trash.has(f.id)).map(f => f.id));
+  if (!confirm(`ย้าย ${ids.length} ภาพไปถังขยะ ?\n\nภาพจะหายจากเว็บ และไฟล์ใน Google Drive จะถูกย้ายไปถังขยะ (กู้คืนได้จาก Drive เท่านั้น)`)) return;
+  btn.disabled = true;
+  try { const r = await photoBatch('deletePhotos', ids, {}, 'กำลังย้ายไปถังขยะ'); closePG(); S.dup = null; await reloadAlbum(); toast(r.failed ? `ย้ายแล้ว ${r.ok} ภาพ ไม่สำเร็จ ${r.failed} ภาพ: ${r.error}` : `ย้ายไปถังขยะแล้ว ${r.ok} ภาพ`); }
+  catch (er) { btn.disabled = false; toast(er.message); }
+}
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-a]'); if (!b || !S.admin || !S.alb) return; const k = b.dataset.a;
-  if (k === 'acov') setCover(false);
+  if (k === 'adup') openDup();
+  else if (k === 'dupgo') dupGo(b);
+  else if (k === 'acov') setCover(false);
   else if (k === 'acovd') setCover(true);
   else if (k === 'adelp') deleteSelected(b);
   else if (k === 'amvd') openMove('day');
@@ -766,16 +928,19 @@ document.addEventListener('click', e => {
     if (confirm(`ย้าย ${selPhotos().length} ภาพไปอัลบั้ม "${t.name}" ?`)) doMove({ to: t.id }, n => `ย้าย ${n} ภาพไปอัลบั้ม "${t.name}" แล้ว`);
   }
 });
-addEventListener('keydown', e => { if (e.key === 'Escape') { closePG(); faceSheetClose(); } });
+addEventListener('keydown', e => { if (e.key === 'Escape') { closePG(); faceSheetClose(); document.querySelectorAll('details.dd[open]').forEach(d => d.removeAttribute('open')); } });
 
 // ---------- v43 · ดาวน์โหลดหลายภาพ / ทั้งอัลบั้ม (รวมเป็นไฟล์ ZIP · ภาพขนาดเต็ม · ไม่ต้องใช้ไลบรารีเสริม) ----------
 const dlImgs = l => l.filter(p => p.type !== 'video');
-function dlBtns(vis, list, day) {
+function dlMenu(vis, list, day) {   // v55: ปุ่มดาวน์โหลดเมนูเดียว (เดิมแยก 3 ปุ่ม)
   const all = dlImgs(vis).length, one = day ? dlImgs(list).length : 0;
-  return `<button type="button" class="btn line" data-a="dlmode" aria-pressed="${!!S.dl}">${S.dl ? 'ยกเลิกการเลือก' : 'เลือกภาพเพื่อดาวน์โหลด'}</button>`
-    + (all ? `<button type="button" class="btn line" data-a="dlalbum">ดาวน์โหลดทั้งอัลบั้ม (${all})</button>` : '')
-    + (day && one && one !== all ? `<button type="button" class="btn line" data-a="dlday">ดาวน์โหลดเฉพาะวันนี้ (${one})</button>` : '');
+  if (S.dl) return `<button type="button" class="btn line" data-a="dlmode" aria-pressed="true">ยกเลิกการเลือก</button>`;
+  return `<details class="dd"><summary class="btn line">ดาวน์โหลด ▾</summary><div class="ddm">`
+    + (all ? `<button type="button" data-a="dlalbum">ดาวน์โหลดทั้งอัลบั้ม<small>${all} ภาพ</small></button>` : '')
+    + (day && one && one !== all ? `<button type="button" data-a="dlday">ดาวน์โหลดเฉพาะ${day.startsWith('f-') ? 'อัลบั้มย่อยนี้' : 'วันนี้'}<small>${one} ภาพ</small></button>` : '')
+    + `<button type="button" data-a="dlmode">เลือกภาพที่จะดาวน์โหลด<small>ติ๊กเฉพาะภาพที่ต้องการ</small></button></div></details>`;
 }
+document.addEventListener('click', e => { document.querySelectorAll('details.dd[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.ddm button')) d.removeAttribute('open'); }); });
 function dlGrid(list) {
   const L = dlImgs(list); if (!L.length) return '<p class="mut c">ไม่พบภาพ</p>';
   return '<div class="grid dlg">' + L.map((p, i) => `<div class="card pk${S.dpick.has(p.id) ? ' on' : ''}" data-n="${String(i + 1).padStart(2, '0')}" data-a="dlpick" data-pid="${p.id}">${lazy(p.id)}<span class="ck" aria-hidden="true"></span></div>`).join('') + '</div><div class="dlgap"></div>';
@@ -814,10 +979,13 @@ class ZipPart {
     return new Blob([...this.parts, ...c, t.buffer], { type: 'application/zip' });
   }
 }
-async function dlFetch(id, sig) {   // ภาพขนาดเต็ม (ไม่ผ่านแคชของหน้าจอ จะได้ไม่ดันภาพที่กำลังดูออก) ลองใหม่ได้ 2 ครั้ง
+// ดาวน์โหลด: แอดมินได้ต้นฉบับ · คนอื่นได้ภาพด้านยาว 2048px (ฝั่งเซิร์ฟเวอร์บังคับด้วย)
+const dlSize = () => S.admin ? 'full' : 'large';
+const dlName = (p, b) => { const n = safeName(p.name || p.id + '.jpg'); return !S.admin && b.type === 'image/jpeg' && !/\.jpe?g$/i.test(n) ? n.replace(/\.[^.]*$/, '') + '.jpg' : n; };   // ย่อแล้วเป็น JPEG นามสกุลต้องตรง
+async function dlFetch(id, sig) {   // (ไม่ผ่านแคชของหน้าจอ จะได้ไม่ดันภาพที่กำลังดูออก) ลองใหม่ได้ 2 ครั้ง
   for (let t = 0; ; t++) {
     try {
-      const r = await fetch(`/api/image?id=${id}&size=full`, { headers: { Authorization: 'Bearer ' + await auth.currentUser.getIdToken() }, signal: sig });
+      const r = await fetch(`/api/image?id=${id}&size=${dlSize()}`, { headers: { Authorization: 'Bearer ' + await auth.currentUser.getIdToken() }, signal: sig });
       if (!r.ok) throw new Error(r.status);
       return await r.blob();
     } catch (e) { if (sig.aborted || t >= 2) throw e; await sleep(700 * (t + 1)); }
@@ -828,7 +996,7 @@ async function dlRun(list, label) {
   if (DLBUSY) return toast('กำลังดาวน์โหลดอยู่ รอสักครู่นะ');
   const ac = DLBUSY = new AbortController(), sig = ac.signal;
   if (L.length === 1) {
-    try { toast('กำลังโหลดภาพ...'); saveBlob(await dlFetch(L[0].id, sig), safeName(L[0].name || L[0].id + '.jpg')); toast('ดาวน์โหลดแล้ว'); }
+    try { toast('กำลังโหลดภาพ...'); const b = await dlFetch(L[0].id, sig); saveBlob(b, dlName(L[0], b)); toast('ดาวน์โหลดแล้ว'); }
     catch { toast('ดาวน์โหลดไม่สำเร็จ ลองอีกครั้ง'); } finally { DLBUSY = null; }
     return;
   }
@@ -846,7 +1014,7 @@ async function dlRun(list, label) {
       const p = L[idx++];
       try {
         const b = await dlFetch(p.id, sig), crc = crc32(new Uint8Array(await b.arrayBuffer()));
-        cur.add(uniq(safeName(p.name || p.id + '.jpg')), b, crc);
+        cur.add(uniq(dlName(p, b)), b, crc);
         if ((cur.bytes >= LIM || cur.n >= 2000) && idx < L.length) { const z = cur; cur = new ZipPart(); await emit(z, false); }
       } catch { if (sig.aborted) return; fail++; }
       done++; upd();
@@ -870,7 +1038,7 @@ document.addEventListener('click', e => {
   else if (k === 'dlnone') { S.dpick = new Set(); dlStat(); }
   else if (k === 'dlgo') dlRun(dlPicked(), a.name + '-ภาพที่เลือก');
   else if (k === 'dlalbum') dlRun(vis, a.name);
-  else if (k === 'dlday') dlRun(S.list, `${a.name}-${a.date && day >= a.date ? 'วันที่ ' + dayNo(a, day) : day}`);
+  else if (k === 'dlday') dlRun(S.list, `${a.name}-${subOf(a, day) ? subOf(a, day).name : a.date && day >= a.date ? 'วันที่ ' + dayNo(a, day) : day}`);
 });
 
 // ---------- ดูภาพเต็ม ----------
@@ -889,16 +1057,24 @@ async function lb(i, dir = 0) {
     try { const t = new Image(); t.src = u; await t.decode(); } catch {}
     return k === S.lk ? u : null;
   };
-  const th = cache.get(p.id + 'thumb');
+  const th = fresh(p.id + 'thumb');
   if (th) put(th); else im.style.opacity = 0;   // มีภาพย่อในเครื่องแล้วโชว์ทันที ไม่งั้นซ่อนภาพเก่าไว้
   try {
     const m = await ready('mid'); if (!m) return; put(m);
-    if (n > 1) [1, -1].forEach(j => { const q = S.list[(S.li + j + n) % n]; if (q && q.id !== p.id) img(q.id, 'mid').catch(() => {}); });   // โหลดภาพข้างเคียงรอไว้
-    await sleep(240); if (k !== S.lk) return;   // เปิดรัวๆ ไม่ต้องโหลดภาพเต็มของทุกภาพ
-    const u = await ready('full'); if (!u) return;
-    im.src = u; d.href = u; d.download = p.name;
+    if (n > 1) { const q = S.list[(S.li + (dir < 0 ? -1 : 1) + n) % n]; if (q && q.id !== p.id) img(q.id, 'mid').catch(() => {}); }   // v58: โหลดล่วงหน้าแค่ภาพถัดไปตามทิศที่กด (เดิม 2 ภาพ)
+    // v53: ไม่โหลดภาพเต็ม (full) อัตโนมัติอีกต่อไป เพื่อประหยัด Hosting bandwidth · โหลดเฉพาะตอนกดปุ่ม "ดาวน์โหลดภาพ"
   } catch {}
 }
+$('#dl').addEventListener('click', async e => {
+  e.preventDefault(); const p = S.list[S.li], b = e.currentTarget; if (!p || b.dataset.busy) return;
+  b.dataset.busy = 1; const t0 = b.textContent; b.textContent = 'กำลังโหลด...';
+  try {
+    const headers = {}; if (auth.currentUser) headers.Authorization = 'Bearer ' + await auth.currentUser.getIdToken();
+    const r = await fetch(`/api/image?id=${p.id}&size=${dlSize()}`, { headers }); if (!r.ok) throw new Error(r.status);
+    const f = await r.blob(); saveBlob(f, dlName(p, f));
+  } catch { toast('ดาวน์โหลดไม่สำเร็จ ลองอีกครั้ง'); }
+  finally { b.textContent = t0; delete b.dataset.busy; }
+});
 addEventListener('keydown', e => { if (!$('#lb').classList.contains('on')) return; if (e.key === 'ArrowLeft') lb(S.li - 1, -1); if (e.key === 'ArrowRight') lb(S.li + 1, 1); if (e.key === 'Escape') $('#lb').classList.remove('on'); });
 let tx = 0, ty = 0; $('#lb').addEventListener('touchstart', e => { tx = e.touches[0].clientX; ty = e.touches[0].clientY; }, { passive: true });
 $('#lb').addEventListener('touchend', e => { const dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty; if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.3) lb(S.li + (dx < 0 ? 1 : -1), dx < 0 ? 1 : -1); });
@@ -1105,7 +1281,7 @@ function faceView() {
     + (more ? '<div class="c" style="margin:20px 0"><button class="btn line" data-a="fmore">ดูเพิ่ม</button></div>' : ''); watch();
 }
 // โควต้าประมวลผลใบหน้าต่อวัน (นับจากขนาดภาพที่ดาวน์โหลดจริง) = งบ ~3 GB/เดือน ÷ 30 วัน · ปรับเลขนี้ได้ถ้างบเหลือมากหรือน้อยกว่านี้
-const FX_DAY_MB = 100, FX_DAY = FX_DAY_MB * 1048576, FX_AVG = 150 * 1024;
+const FX_DAY_MB = 40, FX_DAY = FX_DAY_MB * 1048576, FX_AVG = 150 * 1024;
 const fxDate = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' });
 const fxUse = () => { const d = fxDate(); try { const u = JSON.parse(localStorage.getItem('fxday') || 'null'); if (u && u.d === d) return u; } catch {} return { d, bytes: 0, n: 0 }; };   // เก็บในเครื่องนี้ (เครื่องอื่นนับแยกกัน)
 const fxSaveUse = u => { try { localStorage.setItem('fxday', JSON.stringify(u)); } catch {} };
@@ -1138,13 +1314,13 @@ function manage() {
     + `<ol class="steps">${st.map((t, i) => `<li class="${S.step === i + 1 ? 'on' : S.step > i + 1 ? 'done' : ''}"><i>${S.step > i + 1 ? '✓' : i + 1}</i>${t}</li>`).join('')}</ol><div class="panel" id="p"></div>
 ${S.admin ? `<section class="panel tools"><b>เครื่องมือเสริม</b><p class="mut">ใช้เมื่อรูปใหม่ยังไม่ขึ้น หรือค้นหาด้วยใบหน้าไม่เจอรูปที่เพิ่งอัปโหลด</p>
 <div class="tgrid">
-<div class="tool" id="t-sync"><span class="ti">${CLOUD}</span><div class="tt"><b>ดึงรูปใหม่จาก Google Drive</b><small class="mut">ใช้เมื่อมีคนนำรูปไปใส่ใน Drive เอง</small></div><button class="btn line sm" data-a="sync">ดึงรูปใหม่</button></div>
+<div class="tool" id="t-sync"><span class="ti">${CLOUD}</span><div class="tt"><b>ดึงรูปใหม่จาก Google Drive</b><small class="mut">ใช้เมื่อมีคนนำรูปไปใส่ใน Drive เอง</small></div><button class="btn line sm" data-a="sync">ดึงรูปใหม่</button><button class="btn line sm" data-a="syncpick">เลือกซิงก์รายอัลบั้ม</button></div>
 <div class="tool" id="t-idx" data-state="todo"><span class="ti">${FACE}</span><div class="tt"><b>เตรียมรูปให้ค้นด้วยใบหน้าได้</b><small class="mut" id="fl">กำลังตรวจสถานะ...</small><div class="tbar"><i id="fpb"></i></div></div><button class="btn line sm" data-a="idx">ประมวลผลที่เหลือ</button></div>
 </div></section>` : ''}`;
   [s1, s2, s3][S.step - 1](); if (S.admin) faceStat();
 }
 function list() {
-  const q = S.q.trim(), L = S.acts.filter(canUp).filter(a => ((a.year || '') + a.name).includes(q)).sort((a, b) => (b.year || '').localeCompare(a.year || '') || (b.date || '').localeCompare(a.date || ''));
+  const q = S.q.trim(), L = S.acts.filter(canUp).filter(a => ((a.year || '') + a.name).includes(q)).sort((a, b) => (b.folderCreated || '').localeCompare(a.folderCreated || '') || (b.year || '').localeCompare(a.year || '') || (b.date || '').localeCompare(a.date || ''));   // v57: โฟลเดอร์ที่สร้างล่าสุดอยู่บนสุด (ยังไม่มีข้อมูล = เรียงตามปี/วันที่เหมือนเดิม)
   $('#ls').innerHTML = L.map(a => `<button class="opt ${S.sel === a.id ? 'on' : ''}" data-a="pick" data-id="${a.id}"><span class="dot" style="background:hsl(${hue(a)} 40% 50%)"></span><b>${esc(a.name)}</b><small>${esc(fmtR(a) || a.year || '')} · ${a.count || 0} ภาพ</small></button>`).join('') || '<p class="mut">ไม่พบกิจกรรม ลองสร้างกิจกรรมใหม่</p>';
   $('#nx1').disabled = !S.sel;
 }
@@ -1424,6 +1600,7 @@ document.addEventListener('click', async e => {
   else if (k === 'gmore') { S.gn = (S.gn || PAGE_N) + PAGE_N; grid($('#q') ? $('#q').value : '', true); }
   else if (k === 'lb') lb(+b.dataset.i); else if (k === 'prev') lb(S.li - 1, -1); else if (k === 'next') lb(S.li + 1, 1);
   else if (k === 'lbx') $('#lb').classList.remove('on');
+  else if (k === 'vplay') playVid(b);
   else if (k === 'add') { if (S.sel !== id) S.upDay = ''; S.sel = id; S.step = 2; S.files = []; go('manage'); }
   else if (k === 'upday') {   // v25: เลื่อนแถบสี + เปลี่ยนแค่คำอธิบายใต้แท็บ
     S.upDay = id; const a = S.acts.find(x => x.id === S.sel), bar = $('#dsel .dtabs');
@@ -1496,6 +1673,61 @@ document.addEventListener('click', async e => {
     if (S.ix) return; S.ix = true; idxUi(0, 0, true);
     try { await faceBuild(); } catch (er) { toast(er.message); }
     S.ix = false; faceStat();
+  }
+});
+
+// ---------- ซิงก์รายอัลบั้ม ----------
+async function syncAlbums(ids, onStep) {   // ทีละอัลบั้ม · อัลบั้มที่ผิดพลาดไม่ทำให้อัลบั้มอื่นหยุด
+  let ok = 0, photos = 0; const failed = [];
+  for (let i = 0; i < ids.length; i++) {
+    const name = S.acts.find(x => x.id === ids[i])?.name || ids[i];
+    onStep?.(`กำลังซิงก์ ${i + 1} / ${ids.length} · ${name}`);
+    try { const r = (await call('syncDrive')({ activityId: ids[i] })).data; ok++; photos += r.photos; }
+    catch (e) { failed.push(`${name}: ${e.message}`); }
+  }
+  S.ph = new Map(); await loadActs(true);
+  return failed.length ? `สำเร็จ ${ok} อัลบั้ม · ไม่สำเร็จ ${failed.length} (${failed[0]})` : `ซิงก์แล้ว ${ok} อัลบั้ม ${photos} ภาพ`;
+}
+function openSyncPick() {
+  const m = document.createElement('div'), pick = new Set(); let busy = false;
+  m.id = 'pgm'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-label', 'เลือกซิงก์รายอัลบั้ม');
+  m.innerHTML = `<div class="pgm-b"><h3>เลือกซิงก์รายอัลบั้ม</h3><p class="mut" id="syst">ติ๊กอัลบั้มที่ต้องการดึงรูปจาก Drive</p><div class="row"><input id="syq" type="search" placeholder="ค้นหาชื่ออัลบั้มหรือวันที่" aria-label="ค้นหาอัลบั้ม"></div><div class="ul scroll mvl" id="syl"></div><div class="foot"><button type="button" class="btn line" id="synew">ดึงเฉพาะอัลบั้มใหม่</button><span class="row"><button type="button" class="btn line" id="syx">ปิด</button><button type="button" class="btn" id="sygo" disabled>ซิงก์ที่เลือก</button></span></div></div>`;
+  document.body.append(m);
+  const q = m.querySelector('#syq'), box = m.querySelector('#syl'), go1 = m.querySelector('#sygo'), st = m.querySelector('#syst');
+  const state = () => { go1.disabled = busy || !pick.size; go1.textContent = `ซิงก์ที่เลือก${pick.size ? ` (${pick.size})` : ''}`; m.querySelector('#synew').disabled = m.querySelector('#syx').disabled = busy; };
+  const paint = () => {
+    const t = q.value.trim();
+    box.innerHTML = S.acts.filter(a => `${a.name} ${a.year || ''} ${fmtR(a)}`.includes(t)).sort((a, b) => (b.folderCreated || '').localeCompare(a.folderCreated || '') || (b.date || '').localeCompare(a.date || ''))
+      .map(a => `<label class="mv syr"><input type="checkbox" value="${a.id}"${pick.has(a.id) ? ' checked' : ''}><span><b>${esc(a.name)}</b><small>${esc([fmtR(a), (a.count || 0) + ' ภาพ'].filter(Boolean).join(' · '))}</small></span></label>`).join('') || '<p class="mut">ไม่พบอัลบั้ม</p>';
+  };
+  const run = async job => {
+    busy = true; state();
+    try { st.textContent = await job(); pick.clear(); paint(); if (location.hash === '#manage') manage(); }
+    catch (e) { st.textContent = e.message; }
+    busy = false; state();
+  };
+  q.oninput = paint;
+  box.onchange = e => { if (e.target.checked) pick.add(e.target.value); else pick.delete(e.target.value); state(); };
+  go1.onclick = () => run(() => syncAlbums([...pick], t => { st.textContent = t; }));
+  m.querySelector('#synew').onclick = () => run(async () => {
+    st.textContent = 'กำลังหาอัลบั้มใหม่ใน Drive...';
+    const r = (await call('syncDrive')({ onlyNew: true })).data; await loadActs(true);
+    return `เพิ่มอัลบั้มใหม่ ${r.activities} อัลบั้ม ${r.photos} ภาพ${r.partial ? ' · ยังไม่ครบ กดอีกครั้ง' : ''}`;
+  });
+  m.onclick = e => { if (!busy && (e.target === m || e.target.id === 'syx')) m.remove(); };
+  paint(); state();
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-a]'); if (!b || !S.admin) return;
+  if (b.dataset.a === 'syncpick') openSyncPick();
+  else if (b.dataset.a === 'syncone') {
+    b.disabled = true; b.textContent = 'กำลังซิงก์...';
+    try {
+      const msg = await syncAlbums([b.dataset.id]);
+      if (S.alb?.a.id === b.dataset.id && location.hash.startsWith('#act-' + b.dataset.id)) await reloadAlbum();
+      toast(msg);
+    } catch (er) { toast(er.message); }
+    b.disabled = false; b.textContent = 'ซิงก์อัลบั้มนี้';
   }
 });
 

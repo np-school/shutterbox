@@ -33,6 +33,8 @@ const dayStatsFrom = (ps, date, dateEnd, covers) => {
   Object.entries(covers || {}).forEach(([k, pid]) => { const t = at.get(pid); if (ds[k] && t && t.k === k && t.img) ds[k].coverId = pid; });
   return ds;
 };
+// จำนวนภาพและปกของแต่ละอัลบั้มย่อย (ใช้แสดงการ์ดหน้ารวมโดยไม่ต้องโหลดภาพ) · ps ต้องเรียงตามเวลา · ไม่นับภาพที่ซ่อน
+const subStats = (subs, ps) => subs.map(({ id, name }) => { const L = ps.filter(p => p.sub === id && !p.hidden); return { id, name, count: L.length, coverId: L.find(p => p.type !== 'video')?.id || null }; });
 // สิทธิ์เพิ่มภาพ: แอดมิน/เจ้าหน้าที่เสมอ · หรืออัลบั้มที่เปิด memberUpload และผู้ใช้เข้าถึงอัลบั้มนั้นได้ (members = คนในโดเมน, private = อยู่ในรายชื่อ)
 const canUpload = async (tok, ad) => {
   const e = tok?.email; if (!e) return false;
@@ -120,6 +122,72 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
     return out;
   };
   const FOLDER = "mimeType='application/vnd.google-apps.folder' and trashed=false";
+  const seenA = new Set(), seenP = new Set(), cand = []; let force = !!req.data?.force; let nAct = 0, total = 0, skipped = 0, partial = false; const t0 = Date.now(), BUDGET = 470000;   // v43: หยุดรับอัลบัมใหม่เมื่อใกล้ครบ 540 วินาที (ทำต่อได้โดยกดซิงก์อีกครั้ง)
+  const onlyNew = !!req.data?.onlyNew;
+
+  const syncOne = async (f, uploadId) => {
+    // เก็บว่าแต่ละไฟล์อยู่ในโฟลเดอร์ย่อยชั้นแรกไหน (= อัลบั้มย่อย) · ชั้นที่ลึกกว่านั้นนับรวมกับโฟลเดอร์ชั้นแรก
+    const deep = async (id, depth = 0, sub = null) => {
+      const items = await list(`'${id}' in parents and trashed=false and (mimeType='${FOLDER_MIME}' or mimeType contains 'image/' or mimeType contains 'video/')`, 'id,name,createdTime,mimeType');
+      let out = items.filter(x => x.mimeType !== FOLDER_MIME).map(x => (sub ? { ...x, sub } : x));
+      if (depth < 4) for (const s of items.filter(x => x.mimeType === FOLDER_MIME)) out = out.concat(await deep(s.id, depth + 1, sub || { id: s.id, name: s.name.trim() }));
+      return out;
+    };
+    const files = (await deep(f.id)).concat(uploadId ? await deep(uploadId) : []);
+    // โฟลเดอร์ย่อยชื่อเดียวกันในโฟลเดอร์หลักและโฟลเดอร์อัปโหลด นับเป็นอัลบั้มย่อยเดียวกัน
+    const byName = new Map();
+    files.forEach(p => { if (!p.sub) return; if (!byName.has(p.sub.name)) byName.set(p.sub.name, p.sub.id); p.sub = byName.get(p.sub.name); });
+    const subs = [...byName].map(([name, id]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'th', { numeric: true }));
+    if (!files.length && MONTH_FOLDER.test(f.name)) return;   // v39: โฟลเดอร์เดือนที่ว่าง (ยังไม่มีกิจกรรม) ไม่สร้างเป็นอัลบั้มเปล่า
+    const isVid = p => String(p.mimeType || '').startsWith('video/'), imgs = files.filter(p => !isVid(p));
+    const { title, date, dateEnd } = parseName(f.name);
+    files.forEach(p => seenP.add(p.id)); seenA.add(f.id); nAct++; total += files.length;
+    // v41: ประหยัดโควตา Firestore (แผนฟรี อ่าน 50K / เขียน 20K ต่อวัน) — อัลบั้มที่รายการไฟล์ใน Drive ไม่เปลี่ยน (sig ตรงกัน) ข้ามทั้งหมด
+    // เดิมทุกครั้งที่ซิงก์ อ่านภาพทุกใบ 2 รอบ และเขียนทับทุกใบ แม้ไม่มีอะไรเปลี่ยน · ส่ง force: true เพื่อบังคับซิงก์ทุกอัลบั้ม
+    const sig = require('crypto').createHash('md5').update(files.map(p => `${p.id}|${p.name}|${p.createdTime}|${p.mimeType}`).sort().join('\n') + `#${f.name}#${f.year}`
+      + (subs.length ? '#v2' + JSON.stringify(subs) + files.filter(p => p.sub).map(p => `${p.id}>${p.sub}`).sort().join() : '')).digest('hex');
+    const ex = (await db.doc(`activities/${f.id}`).get()).data() || {};
+    if (!force && ex.syncSig === sig) {
+      if (f.createdTime && ex.folderCreated !== f.createdTime) await db.doc(`activities/${f.id}`).update({ folderCreated: f.createdTime });
+      skipped++; return;
+    }
+    const old = new Map((await db.collection('photos').where('activityId', '==', f.id).select('name', 'createdTime', 'day', 'type', 'sub', 'hidden').get()).docs.map(x => [x.id, x.data()]));
+    const myDay = new Map([...old].map(([id, x]) => [id, x.day]));   // วันที่ระบุเองตอนอัปโหลด (ซิงก์ไม่ทับ)
+    const mine = new Set(files.map(p => p.id)); old.forEach((_, id) => mine.has(id) || cand.push(id));   // ผู้ต้องสงสัยว่าถูกลบ (เช็กซ้ำกับทุกอัลบั้มตอนท้าย เผื่อย้ายอัลบั้ม)
+    const chg = files.filter(p => { const o = old.get(p.id); return !o || o.name !== p.name || o.createdTime !== p.createdTime || (o.type === 'video') !== isVid(p) || o.sub !== p.sub; });   // เขียนเฉพาะใหม่/เปลี่ยน
+    for (let j = 0; j < chg.length; j += 400) {
+      const batch = db.batch();
+      chg.slice(j, j + 400).forEach(p => batch.set(db.doc(`photos/${p.id}`),
+        { activityId: f.id, name: p.name, createdTime: p.createdTime, ...(isVid(p) ? { type: 'video' } : {}), sub: p.sub || admin.firestore.FieldValue.delete() }, { merge: true }));   // ภาพไม่บันทึก type (เหมือน exports.upload)
+      await batch.commit();
+    }
+    const keepCover = !!ex.coverCustom && imgs.some(p => p.id === ex.coverId);   // v38: ปกที่แอดมินเลือกเองไม่ถูกซิงก์ทับ
+    await db.doc(`activities/${f.id}`).set({ name: title, folderName: f.name, ...(date ? { date, dateEnd: dateEnd || null } : {}), year: f.year, subs: subs.length ? subStats(subs, [...files].sort((a, b) => (a.createdTime || '').localeCompare(b.createdTime || '') || (a.name || '').localeCompare(b.name || '')).map(p => ({ id: p.id, sub: p.sub, hidden: old.get(p.id)?.hidden, type: isVid(p) ? 'video' : undefined }))) : admin.firestore.FieldValue.delete(),
+      count: files.length, coverId: keepCover ? ex.coverId : imgs[0]?.id || null, syncSig: sig, ...(f.createdTime ? { folderCreated: f.createdTime } : {}),
+      ...(ex.coverCustom && !keepCover ? { coverCustom: admin.firestore.FieldValue.delete() } : {}) }, { merge: true });   // count รวมวิดีโอ · ปกใช้เฉพาะภาพ (ตรงกับ upload/registerVideo)
+    // กิจกรรมหลายวัน: นับภาพและเลือกภาพปกแยกตามวัน (dayStats) เพื่อแสดงแยกรายวันในหน้าเว็บ
+    if (date && dateEnd) {
+      const ds = dayStatsFrom([...files].sort((a, b) => (a.createdTime || '').localeCompare(b.createdTime || '')).map(p => ({ id: p.id, createdTime: p.createdTime, day: myDay.get(p.id), type: isVid(p) ? 'video' : undefined })), date, dateEnd, ex.dayCovers);
+      await db.doc(`activities/${f.id}`).update({ dayStats: ds });
+    } else await db.doc(`activities/${f.id}`).update({ dayStats: admin.firestore.FieldValue.delete() });
+  };
+
+  // ซิงก์เฉพาะอัลบั้มเดียว: อ่าน Drive แค่โฟลเดอร์นั้น และลบเฉพาะรายการภาพของอัลบั้มนั้นที่หายจาก Drive
+  const one = String(req.data?.activityId || '');
+  if (one) {
+    const snap = await db.doc(`activities/${one}`).get();
+    if (!snap.exists) throw new HttpsError('not-found', 'ไม่พบอัลบั้ม');
+    let f;
+    try { f = (await d.files.get({ fileId: one, fields: 'id,name,createdTime,trashed', supportsAllDrives: true })).data; }
+    catch (e) { if (e.code !== 404 && e.status !== 404) throw e; }
+    if (!f || f.trashed) throw new HttpsError('not-found', 'ไม่พบโฟลเดอร์ของอัลบั้มนี้ใน Drive (อาจถูกลบหรือย้ายไปถังขยะ)');
+    force = true;
+    await syncOne({ ...f, year: snap.data().year || '' }, snap.data().uploadFolderId);
+    const gone = cand.filter(id => !seenP.has(id));
+    for (let i = 0; i < gone.length; i += 400) { const batch = db.batch(); gone.slice(i, i + 400).forEach(id => batch.delete(db.doc(`photos/${id}`))); await batch.commit(); }
+    return { activities: nAct, photos: total, removed: gone.length };
+  }
+
   // v40: ROOT_FOLDER_ID ใส่ได้หลายโฟลเดอร์คั่นด้วยจุลภาค (เช่น Shared drive เดิม + โฟลเดอร์ใหม่) ถ้าโฟลเดอร์ใดเข้าไม่ได้ ซิงก์จะหยุดด้วย error โดยไม่ลบอะไร
   const allYears = (await Promise.all([...new Set([...roots(), uploadRoot()])].map(r => list(`'${r}' in parents and ${FOLDER}`, 'id,name')))).flat();
   // v42: โหลดเฉพาะปีตั้งแต่ MIN_YEAR (พ.ศ. · ค่าเริ่มต้น 2567 = ปี 67) — โฟลเดอร์ปีที่เก่ากว่าจะไม่ถูกซิงก์ และอัลบั้มเก่าที่เคยซิงก์ไว้จะถูกลบออกจาก Firestore (ไฟล์ใน Drive ไม่ถูกแตะ)
@@ -127,60 +195,23 @@ exports.syncDrive = onCall({ region: REGION, timeoutSeconds: 540, memory: '512Mi
   const MIN_YEAR = Number(req.data?.minYear) || Number(process.env.MIN_YEAR) || 2567;
   const yearOf = n => { const m = String(n).match(/\d{4}/); if (!m) return null; const v = +m[0]; return v < 2400 ? v + 543 : v; };   // ค.ศ. -> พ.ศ.
   const years = allYears.filter(y => { const v = yearOf(y.name); return v === null || v >= MIN_YEAR; });
-  const seenA = new Set(), seenP = new Set(), cand = [], force = !!req.data?.force; let nAct = 0, total = 0, skipped = 0, partial = false; const t0 = Date.now(), BUDGET = 470000;   // v43: หยุดรับอัลบัมใหม่เมื่อใกล้ครบ 540 วินาที (ทำต่อได้โดยกดซิงก์อีกครั้ง)
 
   {   // v39: acts = กิจกรรมทั้งหมดที่พบ (รวมที่อยู่ใต้โฟลเดอร์เดือน) พร้อมปีของแต่ละกิจกรรม
-    let acts = await collectActivities(years, id => list(`'${id}' in parents and ${FOLDER}`, 'id,name'));
-    const extra = new Map((await db.collection('activities').select('uploadFolderId').get()).docs.filter(x => x.data().uploadFolderId).map(x => [x.id, x.data().uploadFolderId]));
+    let acts = await collectActivities(years, id => list(`'${id}' in parents and ${FOLDER}`, 'id,name,createdTime'));   // v57: createdTime = เวลาสร้างโฟลเดอร์ (ใช้เรียงกิจกรรมล่าสุดไว้บนสุดในหน้าจัดการภาพ)
+    const known = (await db.collection('activities').select('uploadFolderId').get()).docs;
+    const extra = new Map(known.filter(x => x.data().uploadFolderId).map(x => [x.id, x.data().uploadFolderId]));
     const found = new Set(acts.map(a => a.id)), mirrors = new Set([...extra].filter(([id]) => found.has(id)).map(([, m]) => m));
     acts = acts.filter(a => !mirrors.has(a.id));   // โฟลเดอร์คู่นับรวมกับอัลบั้มเดิม ไม่สร้างอัลบั้มซ้ำ
+    if (onlyNew) { const have = new Set(known.map(x => x.id)); acts = acts.filter(a => !have.has(a.id)); }
     for (let i = 0; i < acts.length; i += 5) {
       if (Date.now() - t0 > BUDGET) { partial = true; break; }
-      await Promise.all(acts.slice(i, i + 5).map(async f => {
-        // v36: ดึงวิดีโอด้วย (เดิมดึงเฉพาะ image/ ทำให้เอกสารวิดีโอไม่อยู่ใน seen แล้วถูกลบตอนล้างรายการเก่า)
-        // รวมภาพ/วิดีโอในโฟลเดอร์ย่อยทุกชั้นของกิจกรรมด้วย (เช่น กล้องช่างภาพ / กล้องโรงเรียน)
-        const deep = async (id, depth = 0) => {
-          const items = await list(`'${id}' in parents and trashed=false and (mimeType='${FOLDER_MIME}' or mimeType contains 'image/' or mimeType contains 'video/')`, 'id,name,createdTime,mimeType');
-          let out = items.filter(x => x.mimeType !== FOLDER_MIME);
-          if (depth < 4) for (const sub of items.filter(x => x.mimeType === FOLDER_MIME)) out = out.concat(await deep(sub.id, depth + 1));
-          return out;
-        };
-        const files = (await deep(f.id)).concat(extra.has(f.id) ? await deep(extra.get(f.id)) : []);
-        if (!files.length && MONTH_FOLDER.test(f.name)) return;   // v39: โฟลเดอร์เดือนที่ว่าง (ยังไม่มีกิจกรรม) ไม่สร้างเป็นอัลบั้มเปล่า
-        const isVid = p => String(p.mimeType || '').startsWith('video/'), imgs = files.filter(p => !isVid(p));
-        const { title, date, dateEnd } = parseName(f.name);
-        files.forEach(p => seenP.add(p.id)); seenA.add(f.id); nAct++; total += files.length;
-        // v41: ประหยัดโควตา Firestore (แผนฟรี อ่าน 50K / เขียน 20K ต่อวัน) — อัลบั้มที่รายการไฟล์ใน Drive ไม่เปลี่ยน (sig ตรงกัน) ข้ามทั้งหมด
-        // เดิมทุกครั้งที่ซิงก์ อ่านภาพทุกใบ 2 รอบ และเขียนทับทุกใบ แม้ไม่มีอะไรเปลี่ยน · ส่ง force: true เพื่อบังคับซิงก์ทุกอัลบั้ม
-        const sig = require('crypto').createHash('md5').update(files.map(p => `${p.id}|${p.name}|${p.createdTime}|${p.mimeType}`).sort().join('\n') + `#${f.name}#${f.year}`).digest('hex');
-        const ex = (await db.doc(`activities/${f.id}`).get()).data() || {};
-        if (!force && ex.syncSig === sig) { skipped++; return; }
-        const old = new Map((await db.collection('photos').where('activityId', '==', f.id).select('name', 'createdTime', 'day', 'type').get()).docs.map(x => [x.id, x.data()]));
-        const myDay = new Map([...old].map(([id, x]) => [id, x.day]));   // วันที่ระบุเองตอนอัปโหลด (ซิงก์ไม่ทับ)
-        const mine = new Set(files.map(p => p.id)); old.forEach((_, id) => mine.has(id) || cand.push(id));   // ผู้ต้องสงสัยว่าถูกลบ (เช็กซ้ำกับทุกอัลบั้มตอนท้าย เผื่อย้ายอัลบั้ม)
-        const chg = files.filter(p => { const o = old.get(p.id); return !o || o.name !== p.name || o.createdTime !== p.createdTime || (o.type === 'video') !== isVid(p); });   // เขียนเฉพาะใหม่/เปลี่ยน
-        for (let j = 0; j < chg.length; j += 400) {
-          const batch = db.batch();
-          chg.slice(j, j + 400).forEach(p => batch.set(db.doc(`photos/${p.id}`),
-            { activityId: f.id, name: p.name, createdTime: p.createdTime, ...(isVid(p) ? { type: 'video' } : {}) }, { merge: true }));   // ภาพไม่บันทึก type (เหมือน exports.upload)
-          await batch.commit();
-        }
-        const keepCover = !!ex.coverCustom && imgs.some(p => p.id === ex.coverId);   // v38: ปกที่แอดมินเลือกเองไม่ถูกซิงก์ทับ
-        await db.doc(`activities/${f.id}`).set({ name: title, folderName: f.name, ...(date ? { date, dateEnd: dateEnd || null } : {}), year: f.year,
-          count: files.length, coverId: keepCover ? ex.coverId : imgs[0]?.id || null, syncSig: sig,
-          ...(ex.coverCustom && !keepCover ? { coverCustom: admin.firestore.FieldValue.delete() } : {}) }, { merge: true });   // count รวมวิดีโอ · ปกใช้เฉพาะภาพ (ตรงกับ upload/registerVideo)
-        // กิจกรรมหลายวัน: นับภาพและเลือกภาพปกแยกตามวัน (dayStats) เพื่อแสดงแยกรายวันในหน้าเว็บ
-        if (date && dateEnd) {
-          const ds = dayStatsFrom([...files].sort((a, b) => (a.createdTime || '').localeCompare(b.createdTime || '')).map(p => ({ id: p.id, createdTime: p.createdTime, day: myDay.get(p.id), type: isVid(p) ? 'video' : undefined })), date, dateEnd, ex.dayCovers);
-          await db.doc(`activities/${f.id}`).update({ dayStats: ds });
-        } else await db.doc(`activities/${f.id}`).update({ dayStats: admin.firestore.FieldValue.delete() });
-      }));
+      await Promise.all(acts.slice(i, i + 5).map(f => syncOne(f, extra.get(f.id))));
     }
   }
 
   // ลบรายการที่ไม่มีใน Drive แล้ว (ข้ามถ้าไม่พบกิจกรรมเลย กันลบทั้งหมดเมื่อเกิดปัญหาสิทธิ์)
   let removed = 0;
-  if (nAct > 0 && !partial) {   // ซิงก์ไม่ครบ = ยังไม่รู้ว่าอะไรหายจริง จึงไม่ลบ
+  if (nAct > 0 && !partial && !onlyNew) {   // ดึงเฉพาะอัลบั้มใหม่ หรือซิงก์ไม่ครบ = ยังไม่รู้ว่าอะไรหายจริง จึงไม่ลบ
     // v41: อ่านเฉพาะรายการที่เกี่ยวข้อง (เดิมสแกนทุกภาพทุกครั้ง) · ภาพที่หายจาก Drive = ผู้ต้องสงสัยจากอัลบั้มที่เปลี่ยน + ภาพในอัลบั้มที่ถูกลบทั้งอัลบั้ม
     const deadA = (await db.collection('activities').select().get()).docs.filter(x => !seenA.has(x.id));
     const deadP = new Set(cand.filter(id => !seenP.has(id)));
@@ -208,6 +239,29 @@ async function canViewActivity(actData, userEmail) {
   return false;
 }
 
+// v58: แคชในหน่วยความจำของอินสแตนซ์ (ลด Firestore reads ต่อรูป จาก 2 เหลือ ~1) · สิทธิ์อัลบั้มที่เปลี่ยนจะมีผลกับการส่งรูปภายใน TTL (60 วินาที / แอดมิน 5 นาที)
+const _mc = new Map();
+async function memo(key, ttl, fn) {
+  const h = _mc.get(key); if (h && h.e > Date.now()) return h.v;
+  const v = await fn(); _mc.set(key, { v, e: Date.now() + ttl }); if (_mc.size > 500) _mc.delete(_mc.keys().next().value); return v;
+}
+// ลิงก์ภาพย่อของ Drive: จำไว้ในอินสแตนซ์ 1 ชม. ลดเวลาเรียก Drive ซ้ำ (เวลาที่ฟังก์ชันรอ = ค่า CPU) · ลิงก์หมดอายุก่อนก็ขอใหม่
+const _tl = new Map();
+async function thumbLink(id, fresh) {
+  const h = _tl.get(id); if (!fresh && h && h.e > Date.now()) return h.v;
+  const v = drive().files.get({ fileId: id, fields: 'thumbnailLink', supportsAllDrives: true }).then(r => r.data.thumbnailLink || '');
+  _tl.set(id, { v, e: Date.now() + 3600000 }); if (_tl.size > 3000) _tl.delete(_tl.keys().next().value);
+  v.then(x => x || _tl.delete(id), () => _tl.delete(id));   // ไม่จำผลที่ว่างหรือผิดพลาด
+  return v;
+}
+const PX = { thumb: 300, mid: 800, large: 2048 };
+// ดึงภาพย่อจาก Drive · webp ใช้ไม่ได้ = กลับไปใช้ชนิดเดิม · ลิงก์ที่จำไว้เสีย = ขอใหม่ 1 ครั้ง
+async function fetchThumb(id, link, px, webp) {
+  const get = async (l, w) => { const r = await fetch(l.replace(/=s\d+$/, `=s${px}${w ? '-rw' : ''}`)); return r.ok && String(r.headers.get('content-type') || '').startsWith('image/') ? r : null; };
+  let r = await get(link, webp);
+  if (!r) { const nl = await thumbLink(id, true); if (nl) r = (webp && await get(nl, true)) || await get(nl, false); }
+  return r;
+}
 // ส่งภาพจาก Drive — รองรับ public (ไม่ต้อง login) และ members/staff/private (ต้อง login)
 exports.image = onRequest({ region: REGION, memory: '512MiB' }, async (req, res) => {
   try {
@@ -225,28 +279,56 @@ exports.image = onRequest({ region: REGION, memory: '512MiB' }, async (req, res)
     const phData = ph.data();
 
     // ภาพที่ซ่อนไว้ เห็นได้เฉพาะเจ้าหน้าที่
-    if (phData.hidden && !(userEmail && await isAdmin(userEmail))) return res.status(404).send('not found');
+    if (phData.hidden && !(userEmail && await memo('adm:' + userEmail, 300000, () => isAdmin(userEmail)))) return res.status(404).send('not found');
 
+    if (PX[req.query.size]) thumbLink(id).catch(() => {});   // ขอลิงก์ล่วงหน้าไปพร้อมกับตรวจสิทธิ์
     // เช็คสิทธิ์จากอัลบั้ม
-    const act = await db.doc(`activities/${phData.activityId}`).get();
+    const act = await memo('act:' + phData.activityId, 60000, () => db.doc(`activities/${phData.activityId}`).get());
     if (!act.exists) return res.status(404).send('not found');
-    if (!(await canViewActivity(act.data(), userEmail))) return res.status(403).send('forbidden');
+    // v52: แอดมินเปิด "แสดงภาพปกในลิงก์แชร์" → ให้ LINE/Facebook (ไม่ได้ล็อกอิน) ดึงเฉพาะภาพปกใบนี้ขนาด mid ได้ · อัลบั้มส่วนตัวไม่รองรับ
+    const ad = act.data(), coverShare = ad.shareCover === true && ad.access !== 'private' && ad.coverId === id && req.query.size === 'mid';
+    if (!coverShare && !(await canViewActivity(ad, userEmail))) return res.status(403).send('forbidden');
 
-    const size = req.query.size;
-    const isPublic = act.data().access === 'public';
-    res.set('Cache-Control', isPublic ? 'public, max-age=86400' : 'private, max-age=86400');
-    const d = drive();
-    if (size === 'thumb' || size === 'mid') {
-      const m = await d.files.get({ fileId: id, fields: 'thumbnailLink', supportsAllDrives: true });
-      const link = (m.data.thumbnailLink || '').replace(/=s\d+$/, size === 'thumb' ? '=s400' : '=s1024');
-      const r = await fetch(link);
-      res.set('Content-Type', r.headers.get('content-type') || 'image/jpeg');
-      return res.send(Buffer.from(await r.arrayBuffer()));
+    // ขนาดที่ขอ: thumb / mid / large (2048px) / full (ต้นฉบับ) · ต้นฉบับของภาพให้เฉพาะแอดมิน/เจ้าหน้าที่ คนอื่นได้ large เพื่อลดค่าส่งข้อมูล
+    const original = !PX[req.query.size];
+    let size = original ? 'full' : req.query.size;
+    if (original && phData.type !== 'video' && !(userEmail && await memo('adm:' + userEmail, 300000, () => isAdmin(userEmail)))) size = 'large';
+    const isPublic = ad.access === 'public';
+    // คำขอต้นฉบับ (size=full) ได้ผลต่างกันตามคนขอ จึงห้าม CDN เก็บ
+    const cc = coverShare ? 'public, max-age=3600' : isPublic && !original ? 'public, max-age=2592000, immutable' : 'private, max-age=2592000';   // ภาพปกที่แชร์แคชสั้น 1 ชม. เผื่อแอดมินปิดสวิตช์ · v61: ตั้งเฉพาะตอนสำเร็จ ไม่ให้ error ถูกแคชนาน
+    const fail = (code, msg) => res.set('Cache-Control', 'no-store').status(code).send(msg);
+    // v65: ลิงก์ตรงจาก Drive สำหรับ thumb/mid → ไบต์ภาพไม่ผ่าน Function/Hosting (ลดค่า egress) · เปิดด้วย DIRECT_THUMBS ใน functions/.env: ว่าง=ปิด · admin=เฉพาะแอดมิน (ไว้ทดสอบ) · all=ทุกคน
+    // ลิงก์ที่ได้เป็นของชั่วคราว ใครถือลิงก์ก็เปิดดูได้จนหมดอายุ จึงไม่ใช้กับ coverShare/large/full (ยังเช็กสิทธิ์ผ่าน Function ตามเดิม)
+    if (req.query.fmt === 'url' && !coverShare && (size === 'thumb' || size === 'mid')) {
+      const mode = String(process.env.DIRECT_THUMBS || '').trim().toLowerCase();
+      if (mode === 'all' || (mode === 'admin' && userEmail && await memo('adm:' + userEmail, 300000, () => isAdmin(userEmail)))) {
+        const h = _tl.get(id), link = await thumbLink(id, !!h && Date.now() - (h.e - 3600000) > 600000);   // ลิงก์ที่จำไว้เกิน 10 นาทีให้ขอใหม่ (ฝั่งเบราว์เซอร์ใช้ต่ออีก ≤20 นาที)
+        if (link && /=s\d+$/.test(link)) {
+          console.log(JSON.stringify({ k: 'img', size, direct: 1, pub: isPublic }));
+          res.set('Cache-Control', 'private, no-store');
+          return res.json({ url: link.replace(/=s\d+$/, `=s${PX[size]}-rw`), ttl: 1200 });
+        }
+      }   // เงื่อนไขไม่ครบ/ไม่มีลิงก์ → ตกลงไปส่งไบต์ผ่าน Function แบบเดิม
     }
-    const r = await d.files.get({ fileId: id, alt: 'media', supportsAllDrives: true }, { responseType: 'stream' });
+    if (size !== 'full') {
+      const link = await thumbLink(id);
+      const webp = req.query.w === '1' && !coverShare && size !== 'large';   // ลิงก์แชร์ (LINE/Facebook) ใช้ชนิดเดิม
+      const r = link && await fetchThumb(id, link, PX[size], webp);
+      if (r) {
+        res.set('Cache-Control', cc);
+        res.set('Content-Type', r.headers.get('content-type'));
+        const buf = Buffer.from(await r.arrayBuffer());
+        console.log(JSON.stringify({ k: 'img', size, kb: Math.round(buf.length / 1024), pub: isPublic }));   // v58: วัดว่าไบต์มาจากขนาดไหน (ดูใน Cloud Logging: jsonPayload.k="img")
+        return res.send(buf);
+      }
+      if (size !== 'large') return fail(link ? 502 : 404, 'thumbnail unavailable');   // เช่นไฟล์เพิ่งอัปโหลด Drive ยังสร้างภาพย่อไม่เสร็จ
+    }
+    console.log(JSON.stringify({ k: 'img', size: 'full', pub: isPublic }));
+    const r = await drive().files.get({ fileId: id, alt: 'media', supportsAllDrives: true }, { responseType: 'stream' });
+    res.set('Cache-Control', size === 'full' ? cc : 'no-store');   // large ที่ยังไม่มีภาพย่อ: ส่งต้นฉบับชั่วคราว ไม่ให้ค้างในแคช
     res.set('Content-Type', r.headers['content-type'] || 'image/jpeg');
     r.data.pipe(res);
-  } catch (e) { console.error(e); res.status(401).send('unauthorized'); }
+  } catch (e) { console.error(e); res.set('Cache-Control', 'no-store'); res.status(401).send('unauthorized'); }
 });
 
 // ---------- v36: เล่นวิดีโอแบบสตรีม ----------
@@ -367,8 +449,23 @@ exports.setAccess = onCall({ region: REGION }, wrap(async (req) => {
   // memberUpload: ให้ผู้ที่ไม่ใช่แอดมินเพิ่มภาพได้ (ใช้ได้เฉพาะ members/private)
   const mu = (access === 'members' || access === 'private') && memberUpload === true;
   upd.memberUpload = mu ? true : admin.firestore.FieldValue.delete();
+  if (access === 'private' || access === 'public') upd.shareCover = admin.firestore.FieldValue.delete();   // v52: public ไม่ต้องใช้ · private ไม่รองรับ
   await ref.update(upd);
   return { id: aid, access, memberUpload: mu, allowedEmails: upd.allowedEmails instanceof admin.firestore.FieldValue ? [] : (upd.allowedEmails || []) };
+}));
+
+// v52: เปิด/ปิด "แสดงภาพปกในการ์ดลิงก์แชร์" ของอัลบั้ม (ใช้กับอัลบั้มที่ไม่ใช่สาธารณะ) · ภาพปกใบนั้นจะเปิดดูได้ทุกคนที่มีลิงก์
+exports.setShareCover = onCall({ region: REGION }, wrap(async (req) => {
+  if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
+  const { id, on } = req.data || {}, aid = String(id || '');
+  if (!aid) throw new HttpsError('invalid-argument', 'ข้อมูลไม่ถูกต้อง');
+  const ref = db.doc(`activities/${aid}`), snap = await ref.get();
+  if (!snap.exists) throw new HttpsError('not-found', 'ไม่พบอัลบั้ม');
+  const a = snap.data();
+  if (on === true && a.access === 'private') throw new HttpsError('failed-precondition', 'อัลบั้มเฉพาะรายชื่อไม่รองรับการแสดงภาพปกในลิงก์');
+  if (on === true && !a.coverId) throw new HttpsError('failed-precondition', 'อัลบั้มนี้ยังไม่มีภาพปก');
+  await ref.update({ shareCover: on === true ? true : admin.firestore.FieldValue.delete() });
+  return { id: aid, shareCover: on === true };
 }));
 
 exports.createActivity = onCall({ region: REGION }, wrap(async (req) => {
@@ -388,7 +485,7 @@ exports.createActivity = onCall({ region: REGION }, wrap(async (req) => {
     folderName = folderDate(iso, isoEnd) + ' ' + t;
   }
   const f = { id: await makeActivityFolder(y, iso, folderName) };
-  await db.doc(`activities/${f.id}`).set({ name: t, folderName, date: iso, dateEnd: isoEnd, year: y, count: 0, coverId: null });
+  await db.doc(`activities/${f.id}`).set({ name: t, folderName, date: iso, dateEnd: isoEnd, year: y, count: 0, coverId: null, folderCreated: new Date().toISOString() });
   return { id: f.id, name: t, year: y };
 }));
 
@@ -468,11 +565,12 @@ async function fxPush(act, entries) {   // เพิ่มรายการเ�
 async function refreshActivity(id) {
   const ref = db.doc(`activities/${id}`), snap = await ref.get(); if (!snap.exists) return null;
   const a = snap.data();
-  const ps = (await db.collection('photos').where('activityId', '==', id).select('day', 'createdTime', 'type').get()).docs
+  const ps = (await db.collection('photos').where('activityId', '==', id).select('day', 'createdTime', 'type', 'sub', 'hidden').get()).docs
     .map(x => ({ id: x.id, ...x.data() })).sort((x, y) => (x.createdTime || '').localeCompare(y.createdTime || ''));
   const imgs = ps.filter(p => p.type !== 'video'), keep = !!a.coverCustom && imgs.some(p => p.id === a.coverId);
   const upd = { count: ps.length, coverId: keep ? a.coverId : imgs[0]?.id || null };
   if (a.coverCustom && !keep) upd.coverCustom = admin.firestore.FieldValue.delete();
+  if (a.subs) upd.subs = subStats(a.subs, ps);
   let dayStats = null;
   if (a.date && a.dateEnd) { dayStats = dayStatsFrom(ps, a.date, a.dateEnd, a.dayCovers); upd.dayStats = dayStats; }
   else if (a.dayStats) upd.dayStats = admin.firestore.FieldValue.delete();
@@ -504,6 +602,16 @@ exports.setCover = onCall({ region: REGION }, wrap(async (req) => {
   return { coverId: pid };
 }));
 
+// v56: ย้ายไปถังขยะไม่ได้ → บอกว่าไฟล์อยู่ที่ไหน ใครเป็นเจ้าของ และบัญชีที่ระบบใช้คือบัญชีไหน (ให้แก้สิทธิ์ถูกที่)
+async function trashWhy(d, id, e) {
+  const base = errMsg(e);
+  try {
+    const m = (await d.files.get({ fileId: id, fields: 'driveId,owners(emailAddress),capabilities(canTrash)', supportsAllDrives: true })).data;
+    let sa = ''; try { sa = (await new (require('googleapis').google.auth.GoogleAuth)({ scopes: ['https://www.googleapis.com/auth/drive'] }).getCredentials()).client_email || ''; } catch {}
+    const where = m.driveId ? `Shared drive ${m.driveId === uploadRoot() ? '(ไดรฟ์อัปโหลด) ' : ''}รหัส ${m.driveId}` : `My Drive ของ ${m.owners?.[0]?.emailAddress || 'ไม่ทราบ'} (ไม่ใช่ Shared drive)`;
+    return `${base} | ไฟล์อยู่ใน ${where} | canTrash=${m.capabilities?.canTrash} | บัญชีที่ระบบใช้: ${sa || 'ไม่ทราบ'}`;
+  } catch (e2) { return `${base} | อ่านสิทธิ์ไฟล์ไม่ได้ (${errMsg(e2)}) ซึ่งแปลว่าบัญชีของระบบไม่เห็นไฟล์นี้เลย`; }
+}
 // ลบภาพรายภาพ: ย้ายไฟล์ใน Drive ไปถังขยะก่อน ไฟล์ที่ย้ายไม่ได้จะไม่ถูกลบจากเว็บ แล้วหักจำนวนภาพ/ปก/ดัชนีใบหน้าให้ตรง
 exports.deletePhotos = onCall({ region: REGION, timeoutSeconds: 300, memory: '512MiB' }, wrap(async (req) => {
   if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
@@ -514,13 +622,38 @@ exports.deletePhotos = onCall({ region: REGION, timeoutSeconds: 300, memory: '51
   const d = drive(), ok = [], failed = [];
   for (let i = 0; i < have.length; i += 5) await Promise.all(have.slice(i, i + 5).map(async x => {
     try { await d.files.update({ fileId: x.id, requestBody: { trashed: true }, fields: 'id', supportsAllDrives: true }); ok.push(x); }
-    catch (e) { if (e.code === 404 || e.status === 404) ok.push(x); else failed.push(errMsg(e)); }   // 404 = ไม่มีใน Drive แล้ว ลบฝั่งเว็บต่อได้
+    catch (e) { if (e.code === 404 || e.status === 404) ok.push(x); else failed.push(await trashWhy(d, x.id, e)); }   // 404 = ไม่มีใน Drive แล้ว ลบฝั่งเว็บต่อได้
   }));
   if (!ok.length) throw new HttpsError('failed-precondition', 'ย้ายไฟล์ใน Drive ไปถังขยะไม่ได้ (service account ต้องเป็น Content manager): ' + failed[0]);
   for (let i = 0; i < ok.length; i += 400) { const b = db.batch(); ok.slice(i, i + 400).forEach(x => b.delete(x.ref)); await b.commit(); }
   const by = new Map(); ok.forEach(x => { const a = x.data().activityId; (by.get(a) || by.set(a, []).get(a)).push(x.id); });
   for (const [act, ids] of by) { await fxPull(act, new Set(ids)); await refreshActivity(act); }
   return { deleted: ok.length, failed: failed.length, error: failed[0] || null };
+}));
+
+// v54: ข้อมูลสำหรับตรวจภาพซ้ำ — อ่าน md5Checksum/เวลาถ่าย/ขนาดภาพจาก Drive โดยตรง (ไม่โหลดรูป ไม่ใช้ Hosting bandwidth) · อ่าน Firestore แค่ 1 ครั้ง
+exports.dupInfo = onCall({ region: REGION, timeoutSeconds: 120, memory: '512MiB' }, wrap(async (req) => {
+  if (!(await isAdmin(req.auth?.token?.email))) throw new HttpsError('permission-denied', 'admin only');
+  const id = String(req.data?.id || ''); if (!id) throw new HttpsError('invalid-argument', 'ไม่พบอัลบั้ม');
+  const act = await db.doc(`activities/${id}`).get(); if (!act.exists) throw new HttpsError('not-found', 'ไม่พบอัลบั้ม');
+  const d = drive(), out = [];
+  const deep = async (fid, depth = 0) => {
+    let pageToken; const subs = [];
+    do {
+      const r = await d.files.list({ q: `'${fid}' in parents and trashed=false and (mimeType='${FOLDER_MIME}' or mimeType contains 'image/')`,
+        fields: 'nextPageToken, files(id,mimeType,size,md5Checksum,imageMediaMetadata(time,width,height))', pageSize: 1000, pageToken,
+        supportsAllDrives: true, includeItemsFromAllDrives: true, corpora: 'allDrives' });
+      for (const x of r.data.files) {
+        if (x.mimeType === FOLDER_MIME) subs.push(x.id);
+        else out.push({ i: x.id, m: x.md5Checksum || '', t: x.imageMediaMetadata?.time || '', w: x.imageMediaMetadata?.width || 0, h: x.imageMediaMetadata?.height || 0, s: +x.size || 0 });
+      }
+      pageToken = r.data.nextPageToken;
+    } while (pageToken);
+    if (depth < 4) for (const s of subs) await deep(s, depth + 1);
+  };
+  await deep(id);
+  if (act.data().uploadFolderId) await deep(act.data().uploadFolderId);
+  return { files: out };
 }));
 
 // ย้ายภาพ: เปลี่ยนวันในอัลบั้มหลายวัน (day = 'YYYY-MM-DD' | 'all' | '' = ตามเวลาอัปโหลด) และ/หรือย้ายไปอัลบั้มอื่น (to)
@@ -552,7 +685,7 @@ exports.movePhotos = onCall({ region: REGION, timeoutSeconds: 300, memory: '512M
   } else moved.push(...list);
   for (let i = 0; i < moved.length; i += 400) {
     const b = db.batch();
-    moved.slice(i, i + 400).forEach(pid => b.update(db.doc(`photos/${pid}`), { ...(dest !== from ? { activityId: dest } : {}), day: dq || admin.firestore.FieldValue.delete() }));
+    moved.slice(i, i + 400).forEach(pid => b.update(db.doc(`photos/${pid}`), { ...(dest !== from ? { activityId: dest, sub: admin.firestore.FieldValue.delete() } : {}), day: dq || admin.firestore.FieldValue.delete() }));
     await b.commit();
   }
   if (dest !== from) await fxPush(dest, await fxPull(from, new Set(moved)));
@@ -723,6 +856,15 @@ exports.listActivities = onCall({ region: REGION }, async (req) => {
 
 // หน้าแชร์ /s/ID: ให้ LINE/Facebook อ่านชื่อและปกอัลบั้ม แล้วพาผู้ใช้ไปหน้าอัลบั้ม
 // ปกแสดงเฉพาะอัลบั้มสาธารณะ · อัลบั้ม "เฉพาะรายชื่อ" ไม่เปิดเผยชื่อ
+// v51: วันที่แบบไทย ต้องให้ผลเหมือน fmtR ใน public/app.js · วันเดียว "6 ธ.ค. 2569" · หลายวัน "2–4 ธ.ค. 2569"
+const MS_TH = ['', 'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+function thRange(a) {
+  if (!a || !a.date) return '';
+  const pd = iso => { const [y, m, d] = String(iso).split('-').map(Number); return { y: y + 543, m, d }; };
+  const s = pd(a.date); if (!a.dateEnd || a.dateEnd <= a.date) return `${s.d} ${MS_TH[s.m]} ${s.y}`;
+  const e = pd(a.dateEnd);
+  return s.y !== e.y ? `${s.d} ${MS_TH[s.m]} ${s.y} – ${e.d} ${MS_TH[e.m]} ${e.y}` : s.m !== e.m ? `${s.d} ${MS_TH[s.m]} – ${e.d} ${MS_TH[e.m]} ${e.y}` : `${s.d}–${e.d} ${MS_TH[s.m]} ${s.y}`;
+}
 exports.share = onRequest({ region: REGION }, async (req, res) => {
   try {
     const key = decodeURIComponent(req.path.split('/').filter(Boolean).pop() || '');
@@ -732,12 +874,24 @@ exports.share = onRequest({ region: REGION }, async (req, res) => {
     const h = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const origin = 'https://' + (req.get('x-forwarded-host') || req.get('host'));
     const title = a.access === 'private' ? 'อัลบั้มส่วนตัว · ShutterBox' : a.name;
-    const desc = [a.access === 'private' ? '' : a.folderName, a.access === 'public' ? '' : 'ต้องเข้าสู่ระบบเพื่อดูภาพ'].filter(Boolean).join(' · ') || 'ShutterBox';
-    const img = origin + (a.access === 'public' && a.coverId ? `/api/image?id=${encodeURIComponent(a.coverId)}&size=mid` : '/icons/icon-192.png');
+    const desc = [a.access === 'private' ? '' : thRange(a), a.access === 'public' ? '' : 'ต้องเข้าสู่ระบบเพื่อดูภาพ'].filter(Boolean).join(' · ') || 'ShutterBox';   // v51: แสดงวันที่จัดงานแทนชื่อโฟลเดอร์ (ให้ตรงกับตัวอย่างในหน้าต่างแชร์ของ app.js)
+    const aid = key.split('~')[0];
+    let cover = null;   // v52: ไม่ใช่สาธารณะ → ใช้ภาพปกเฉพาะเมื่อแอดมินเปิด shareCover · v61: อัลบั้มสาธารณะที่ภาพปกใช้ไม่ได้ (ถูกซ่อน/ลบ/เป็นวิดีโอ) → ใช้ภาพแรกที่แสดงได้แทน
+    if (a.access === 'public') {
+      const okPhoto = async pid => { if (!pid) return false; const d = await db.doc(`photos/${pid}`).get(); return d.exists && d.data().type !== 'video' && !d.data().hidden; };
+      cover = (await okPhoto(a.coverId)) ? a.coverId : null;
+      if (!cover) {
+        const q = await db.collection('photos').where('activityId', '==', aid).limit(40).get();
+        cover = q.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type !== 'video' && !p.hidden)
+          .sort((x, y) => String(x.createdTime || '').localeCompare(String(y.createdTime || '')) || String(x.name || '').localeCompare(String(y.name || '')))[0]?.id || null;
+      }
+    } else if (a.shareCover === true && a.access !== 'private' && a.coverId) cover = a.coverId;
+    console.log(JSON.stringify({ k: 'share', id: aid, access: a.access || null, coverId: a.coverId || null, cover }));
+    const img = origin + (cover ? `/api/image?id=${encodeURIComponent(cover)}&size=mid` : '/icons/icon-192.png');
     res.set('Cache-Control', 'no-cache');
     res.send(`<!doctype html><html lang="th"><head><meta charset="utf-8"><title>${h(title)}</title>
 <meta property="og:type" content="website"><meta property="og:title" content="${h(title)}"><meta property="og:description" content="${h(desc)}">
-<meta property="og:image" content="${h(img)}"><meta name="twitter:card" content="summary_large_image"></head>
+<meta property="og:image" content="${h(img)}">${cover ? '<meta property="og:image:width" content="800">' : ''}<meta property="og:url" content="${h(origin + '/s/' + key)}"><meta property="og:site_name" content="ShutterBox"><meta name="twitter:card" content="summary_large_image"></head>
 <body><a href="/#act-${key}">เปิดอัลบั้ม</a><script>location.replace('/#act-${key}')</script></body></html>`);
   } catch (e) { console.error(e); res.redirect('/'); }
 });
