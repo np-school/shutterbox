@@ -243,7 +243,7 @@ async function canViewActivity(actData, userEmail) {
 const _mc = new Map();
 async function memo(key, ttl, fn) {
   const h = _mc.get(key); if (h && h.e > Date.now()) return h.v;
-  const v = await fn(); _mc.set(key, { v, e: Date.now() + ttl }); if (_mc.size > 500) _mc.delete(_mc.keys().next().value); return v;
+  const v = await fn(); _mc.set(key, { v, e: Date.now() + ttl }); if (_mc.size > 2000) _mc.delete(_mc.keys().next().value); return v;
 }
 // ลิงก์ภาพย่อของ Drive: จำไว้ในอินสแตนซ์ 1 ชม. ลดเวลาเรียก Drive ซ้ำ (เวลาที่ฟังก์ชันรอ = ค่า CPU) · ลิงก์หมดอายุก่อนก็ขอใหม่
 const _tl = new Map();
@@ -263,7 +263,8 @@ async function fetchThumb(id, link, px, webp) {
   return r;
 }
 // ส่งภาพจาก Drive — รองรับ public (ไม่ต้อง login) และ members/staff/private (ต้อง login)
-exports.image = onRequest({ region: REGION, memory: '512MiB' }, async (req, res) => {
+// v66: จำกัดเพดานกันบิลพุ่งจากบอท/ลูปผิดพลาด · cpu:1 + concurrency:20 ให้ 1 instance รับหลายคำขอพร้อมกัน (หน้าอัลบั้มยิงภาพรัวๆ) → maxInstances:10 รับได้ ~200 คำขอพร้อมกัน
+exports.image = onRequest({ region: REGION, memory: '512MiB', cpu: 1, concurrency: 20, maxInstances: 10 }, async (req, res) => {
   try {
     // พยายาม verify token ถ้ามี (อัลบัม public ไม่บังคับ)
     let userEmail = null;
@@ -274,8 +275,8 @@ exports.image = onRequest({ region: REGION, memory: '512MiB' }, async (req, res)
     }
 
     const id = String(req.query.id || '');
-    const ph = await db.doc(`photos/${id}`).get();
-    if (!ph.exists) return res.status(404).send('not found');
+    const ph = await memo('ph:' + id, 60000, () => db.doc(`photos/${id}`).get());   // v67: จำเอกสารภาพ 60 วินาที (เท่า TTL ของสิทธิ์อัลบั้ม) ลด Firestore reads ต่อคำขอภาพ · ซ่อน/ย้ายภาพมีผลภายใน 1 นาที
+    if (!ph.exists) { _mc.delete('ph:' + id); return res.status(404).send('not found'); }   // ไม่จำผล "ไม่พบ"
     const phData = ph.data();
 
     // ภาพที่ซ่อนไว้ เห็นได้เฉพาะเจ้าหน้าที่
@@ -360,7 +361,8 @@ exports.videoUrl = onCall({ region: REGION }, wrap(async (req) => {
   return { url: `${base}?id=${encodeURIComponent(id)}&e=${exp}&s=${await vsig(id, exp)}`, exp };
 }));
 
-exports.video = onRequest({ region: REGION, memory: '512MiB', timeoutSeconds: 300 }, async (req, res) => {
+// v66: วิดีโอส่งแบบสตรีม (pipe) ไม่กินหน่วยความจำตามขนาดไฟล์ · รับได้ ~25 สตรีมพร้อมกัน (5 instance × 5)
+exports.video = onRequest({ region: REGION, memory: '512MiB', timeoutSeconds: 300, cpu: 1, concurrency: 5, maxInstances: 5 }, async (req, res) => {
   try {
     if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(405).send('GET only');
     const id = String(req.query.id || ''), exp = Number(req.query.e), sig = String(req.query.s || '');
@@ -847,8 +849,10 @@ exports.listActivities = onCall({ region: REGION }, async (req) => {
   const t = req.auth?.token;
   if (!t?.email || !t.email_verified) throw new HttpsError('unauthenticated', 'ต้องเข้าสู่ระบบ');
   const staff = await isAdmin(t.email), member = okDomain(t.email);
-  const snap = await db.collection('activities').get();
-  const items = snap.docs.map(d => ({ ...d.data(), id: d.id })).filter(a =>
+  // v67: จำรายการอัลบั้มทั้งหมดในอินสแตนซ์ 30 วินาที (คนเปิดพร้อมกันหลายคนอ่าน Firestore ครั้งเดียว) · client ส่ง fresh:true หลังแอดมินแก้ข้อมูล เพื่อข้ามแคชนี้
+  const readActs = async () => (await db.collection('activities').get()).docs.map(d => ({ ...d.data(), id: d.id }));
+  let rows; if (req.data?.fresh === true) { rows = await readActs(); _mc.set('acts:all', { v: rows, e: Date.now() + 30000 }); } else rows = await memo('acts:all', 30000, readActs);
+  const items = rows.filter(a =>
     staff || a.access === 'public' || (member && ((a.access || 'members') === 'members'
       || (a.access === 'private' && (a.allowedEmails || []).includes(t.email.toLowerCase())))));
   return { items };

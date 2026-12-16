@@ -113,7 +113,7 @@ let authRun = 0;   // v43: กันผลของรอบเก่าทั�
 onAuthStateChanged(auth, async u => {
   const my = ++authRun;
   if (u && DOMAIN && !u.email.endsWith('@' + DOMAIN)) { main.innerHTML = '<p class="c">ต้องใช้บัญชีโรงเรียน</p>'; return signOut(auth); }
-  S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.ph = new Map(); S.fv = null; S.pgData = null; if (!u) { faceClear(); S.me = false; actsDrop(); } else meRefresh();
+  S.user = u; S.admin = !!u && ADMINS.includes(u.email); S.ph = new Map(); S.fv = null; S.pgData = null; if (!u) { faceClear(); S.me = false; actsDrop(); profDrop(); } else meRefresh();
   if (u && !S.admin) { try { S.admin = (await getDoc(doc(db, 'staff', u.email))).exists(); } catch {} }
   if (my !== authRun) return;
   if (u) {   // บันทึก lastSeen วันละครั้งต่อเครื่อง (เดิมเขียนทุกครั้งที่เปิดหน้าเว็บ = กินโควต้าเขียน)
@@ -134,18 +134,35 @@ const canUp = a => !!a && (S.admin || (!!S.user && a.memberUpload === true
 // ประหยัดโควต้าอ่าน Firestore: จำรายการอัลบั้ม+โปรไฟล์ไว้ในเครื่อง 10 นาที (เดิมอ่านทุกอัลบั้มทุกครั้งที่เปิดหน้าเว็บ) · force = โหลดสดจากเซิร์ฟเวอร์
 const ACTS_TTL = 10 * 60 * 1000, actsKey = () => 'sbx-acts:' + (S.user ? S.user.uid : 'anon');
 function actsDrop() { try { Object.keys(localStorage).filter(k => k.startsWith('sbx-acts:')).forEach(k => localStorage.removeItem(k)); } catch {} }
+// v67: โปรไฟล์ดึงเฉพาะเอกสารที่เปลี่ยนตั้งแต่ครั้งก่อน (where at > ล่าสุด) แทนการอ่านทั้งคอลเลกชันซ้ำ · เก็บแยกจากแคชอัลบั้ม (call() ล้างแคชอัลบั้มทุกครั้งที่เรียกฟังก์ชัน) · อ่านเต็มรอบใหม่ทุก 24 ชม. กันข้อมูลคลาดเคลื่อน
+const PF_FULL = 24 * 3600 * 1000, profKey = () => 'sbx-prof:' + (S.user ? S.user.uid : 'anon');
+const profRead = () => { try { return JSON.parse(localStorage.getItem(profKey()) || 'null'); } catch { return null; } };
+function profDrop() { try { Object.keys(localStorage).filter(k => k.startsWith('sbx-prof:')).forEach(k => localStorage.removeItem(k)); } catch {} }
+const pfSince = arr => {   // เวลา at ล่าสุดในแคช (รองรับทั้ง Timestamp จริงและที่ผ่าน JSON มา) · ไม่มีเลย = null
+  let s = -1, n = 0;
+  arr.forEach(([, d]) => { const t = d && d.at; if (t && Number.isFinite(t.seconds) && (t.seconds > s || (t.seconds === s && (t.nanoseconds || 0) > n))) { s = t.seconds; n = t.nanoseconds || 0; } });
+  return s < 0 ? null : new Timestamp(s, n);
+};
+async function fetchProfiles() {
+  const key = profKey(), old = profRead(), base = old && Array.isArray(old.p) && Date.now() - (old.pf || 0) < PF_FULL ? old.p : null, since = base && pfSince(base);
+  let m, pf;
+  if (since) { m = new Map(base); (await getDocs(query(collection(db, 'profiles'), where('at', '>', since)))).docs.forEach(d => m.set(d.id, d.data())); pf = old.pf; }
+  else { m = new Map((await getDocs(collection(db, 'profiles'))).docs.map(d => [d.id, d.data()])); pf = Date.now(); }
+  try { localStorage.setItem(key, JSON.stringify({ pf, p: [...m] })); } catch {}
+  return m;
+}
 const loadActs = async force => {
-  if (!force) { try { const c = JSON.parse(localStorage.getItem(actsKey()) || 'null'); if (c && Date.now() - c.t < ACTS_TTL && Array.isArray(c.a)) { S.acts = c.a; if (c.p) S.prof = new Map(c.p); return; } } catch {} }
+  if (!force) { try { const c = JSON.parse(localStorage.getItem(actsKey()) || 'null'); if (c && Date.now() - c.t < ACTS_TTL && Array.isArray(c.a)) { const pc = S.user ? profRead() : null, pp = pc && Array.isArray(pc.p) ? pc.p : c.p; if (!S.user || pp) { S.acts = c.a; if (pp) S.prof = new Map(pp); return; } } } catch {} }
   // ถ้าไม่ login: โหลดเฉพาะอัลบัม public (Firestore rules เปิดให้อ่านได้โดยไม่ต้อง auth)
-  // ถ้า login: ให้ฟังก์ชัน listActivities กรองตามสิทธิ์ (rules ไม่กรองผล query ให้)
+  // ถ้า login: ให้ฟังก์ชัน listActivities กรองตามสิทธิ์ (rules ไม่กรองผล query ให้) · fresh = ข้ามแคชฝั่งเซิร์ฟเวอร์ (หลังแอดมินแก้ข้อมูลต้องเห็นผลทันที)
   const who = S.user ? S.user.uid : '';
   const actQ = S.user
-    ? call('listActivities')().then(r => r.data.items)
+    ? call('listActivities')({ fresh: !!force }).then(r => r.data.items)
     : getDocs(query(collection(db, 'activities'), where('access', '==', 'public'))).then(s => s.docs.map(d => ({ id: d.id, ...d.data() })));
-  const [a, p] = await Promise.all([actQ, S.user ? getDocs(collection(db, 'profiles')).catch(() => null) : Promise.resolve(null)]);
+  const [a, p] = await Promise.all([actQ, S.user ? fetchProfiles().catch(() => null) : Promise.resolve(null)]);
   if ((S.user ? S.user.uid : '') !== who) return;   // ผู้ใช้เปลี่ยนระหว่างรอ: ทิ้งผลรอบเก่า
-  S.acts = a; if (p) S.prof = new Map(p.docs.map(d => [d.id, d.data()]));
-  try { localStorage.setItem(actsKey(), JSON.stringify({ t: Date.now(), a: S.acts, p: p ? [...S.prof] : null })); } catch {}
+  S.acts = a; if (p) S.prof = p;
+  try { localStorage.setItem(actsKey(), JSON.stringify({ t: Date.now(), a: S.acts })); } catch {}
 };
 // โหลดภาพรายอัลบั้ม (ไม่โหลดทั้งคลัง) — อ่านเฉพาะภาพของกิจกรรมที่เปิด และจำไว้ตลอดเซสชัน
 const loadAlbum = async (id, force) => { const M = (S.ph ||= new Map()); if (force || !M.has(id)) M.set(id, (await getDocs(query(collection(db, 'photos'), where('activityId', '==', id)))).docs.map(d => ({ id: d.id, ...d.data() }))); return M.get(id); };
@@ -1533,7 +1550,7 @@ async function saveMe(b) {
   const name = S.me.name.trim().slice(0, 60), photo = S.me.photo || ''; b.disabled = true;
   try {
     await setDoc(doc(db, 'profiles', S.user.email), { name, photo, at: serverTimestamp() });
-    S.prof.set(S.user.email, { name, photo }); S.me.name = name; toast('บันทึกโปรไฟล์แล้ว'); if (location.hash === '#settings' && S.sd) settingsView();
+    S.prof.set(S.user.email, { name, photo }); try { const k = profKey(), o = JSON.parse(localStorage.getItem(k) || 'null'); if (o) { o.p = [...S.prof]; localStorage.setItem(k, JSON.stringify(o)); } } catch {} S.me.name = name; toast('บันทึกโปรไฟล์แล้ว'); if (location.hash === '#settings' && S.sd) settingsView();
   } catch (er) { b.disabled = false; toast(er.code === 'permission-denied' ? 'บันทึกไม่ได้: ต้อง deploy firestore rules เวอร์ชันใหม่ก่อน' : er.message); }
 }
 async function settings() {
