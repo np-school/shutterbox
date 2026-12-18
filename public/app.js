@@ -998,6 +998,11 @@ class ZipPart {
 }
 // ดาวน์โหลด: แอดมินได้ต้นฉบับ · คนอื่นได้ภาพด้านยาว 2048px (ฝั่งเซิร์ฟเวอร์บังคับด้วย)
 const dlSize = () => S.admin ? 'full' : 'large';
+// โหลดตรงจาก Google Drive (ไม่ผ่าน Function/Hosting) · 'admin' = แอดมิน/เจ้าหน้าที่ · 'all' = ผู้ใช้ที่ล็อกอินทุกคน (ต้องเปิดสิทธิ์ใน Drive ก่อน) · '' = ปิด
+const DRIVE_DL = 'teachers';   // 'teachers' = แอดมิน/เจ้าหน้าที่ + อีเมลที่ไม่ขึ้นต้นด้วยตัวเลขล้วน (นักเรียนใช้เลขประจำตัว เช่น 31079@) · ปรับเป็น 'all' เมื่อเพิ่มนักเรียนเข้า Drive แล้ว
+const useDrive = () => !!auth.currentUser && (DRIVE_DL === 'all' || ((DRIVE_DL === 'admin' || DRIVE_DL === 'teachers') && S.admin) || (DRIVE_DL === 'teachers' && !/^\d+$/.test((auth.currentUser.email || '').split('@')[0])));
+const driveOpen = url => { const x = document.createElement('a'); x.href = `${url}${url.includes('?') ? '&' : '?'}authuser=${encodeURIComponent(auth.currentUser.email)}`; x.target = '_blank'; x.rel = 'noopener'; document.body.appendChild(x); x.click(); x.remove(); };
+const driveFile = id => driveOpen(`https://drive.google.com/uc?export=download&id=${encodeURIComponent(id)}`);
 const dlName = (p, b) => { const n = safeName(p.name || p.id + '.jpg'); return !S.admin && b.type === 'image/jpeg' && !/\.jpe?g$/i.test(n) ? n.replace(/\.[^.]*$/, '') + '.jpg' : n; };   // ย่อแล้วเป็น JPEG นามสกุลต้องตรง
 async function dlFetch(id, sig) {   // (ไม่ผ่านแคชของหน้าจอ จะได้ไม่ดันภาพที่กำลังดูออก) ลองใหม่ได้ 2 ครั้ง
   for (let t = 0; ; t++) {
@@ -1010,6 +1015,7 @@ async function dlFetch(id, sig) {   // (ไม่ผ่านแคชของ�
 }
 async function dlRun(list, label) {
   const L = dlImgs(list); if (!L.length) return toast('ไม่มีภาพให้ดาวน์โหลด');
+  if (L.length === 1 && useDrive()) return driveFile(L[0].id);
   if (DLBUSY) return toast('กำลังดาวน์โหลดอยู่ รอสักครู่นะ');
   const ac = DLBUSY = new AbortController(), sig = ac.signal;
   if (L.length === 1) {
@@ -1054,7 +1060,10 @@ document.addEventListener('click', e => {
   else if (k === 'dlsel') { dlImgs(S.list).forEach(p => S.dpick.add(p.id)); dlStat(); }
   else if (k === 'dlnone') { S.dpick = new Set(); dlStat(); }
   else if (k === 'dlgo') dlRun(dlPicked(), a.name + '-ภาพที่เลือก');
-  else if (k === 'dlalbum') dlRun(vis, a.name);
+  else if (k === 'dlalbum') {   // อัลบั้มที่มีโฟลเดอร์อัปโหลดแยก (2 โฟลเดอร์) ยังรวม ZIP แบบเดิม เพื่อไม่ให้ภาพตกหล่น
+    if (useDrive() && (!a.uploadFolderId || a.uploadFolderId === a.id)) driveOpen(`https://drive.google.com/drive/folders/${encodeURIComponent(a.id)}`);
+    else dlRun(vis, a.name);
+  }
   else if (k === 'dlday') dlRun(S.list, `${a.name}-${subOf(a, day) ? subOf(a, day).name : a.date && day >= a.date ? 'วันที่ ' + dayNo(a, day) : day}`);
 });
 
@@ -1062,7 +1071,7 @@ document.addEventListener('click', e => {
 async function lb(i, dir = 0) {
   const n = S.list.length; if (!n) return; S.li = (i + n) % n;
   const p = S.list[S.li], k = ++S.lk, im = $('#lbImg'), d = $('#dl'), box = $('#lb'), was = box.classList.contains('on');
-  box.classList.add('on'); $('#lbn').textContent = `${S.li + 1} / ${n}`; d.removeAttribute('href');
+  box.classList.add('on'); $('#lbn').textContent = `${S.li + 1} / ${n}`; d.href = '#';
   let shown = false;
   const put = u => {   // ใส่ภาพ + เล่นอนิเมชันเข้าครั้งเดียวต่อการเปลี่ยนภาพ (หลังภาพพร้อมแล้ว จึงไม่กระพริบภาพเก่า)
     im.src = u; im.style.opacity = '';
@@ -1084,6 +1093,7 @@ async function lb(i, dir = 0) {
 }
 $('#dl').addEventListener('click', async e => {
   e.preventDefault(); const p = S.list[S.li], b = e.currentTarget; if (!p || b.dataset.busy) return;
+  if (useDrive()) return driveFile(p.id);
   b.dataset.busy = 1; const t0 = b.textContent; b.textContent = 'กำลังโหลด...';
   try {
     const headers = {}; if (auth.currentUser) headers.Authorization = 'Bearer ' + await auth.currentUser.getIdToken();
